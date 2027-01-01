@@ -18,6 +18,8 @@ PID_FILE = os.path.join(RUNTIME, "refluxos-home.pid")
 STAY_FLAG = os.path.join(RUNTIME, "refluxos-stay-in-steam")
 LAUNCH_FLAG = os.path.join(RUNTIME, "refluxos-launching")
 ME = os.getuid()
+SPLASH_AFTER = 6    # seconds after Steam's interface starts
+HOME_AFTER = 8
 
 
 def processes():
@@ -69,8 +71,9 @@ def main():
     failures = 0
     next_try = 0
     launched_at = None
+    splash = None
     while True:
-        time.sleep(2)
+        time.sleep(0.5)
         procs = processes()
         names = [name for _, name, _ in procs]
         in_gaming_mode = any(n.startswith("gamescope") for n in names)
@@ -110,17 +113,23 @@ def main():
                 continue         # still waiting for Home to appear
             failures += 1        # Home never appeared, or closed within 20 s
             launched_at = None
-        if failures >= 3 or now < next_try or now - steam_seen < 8:
+        if failures >= 3 or now < next_try or now - steam_seen < SPLASH_AFTER:
             continue
         if not any(steamdata.shortcut_present(d) for d in steamdata.steam_user_dirs()):
             continue
         env = steam_env(steam[0])
         # Loading screen that covers Steam until Home is up (closes by itself).
-        try:
-            subprocess.Popen(["/usr/bin/python3", "/usr/share/refluxos/home/splash.py"],
-                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError:
-            pass
+        # After boot it goes up a few seconds before Home is started, so the
+        # Steam menu is never visible behind it.
+        if splash is None or splash.poll() is not None:
+            try:
+                splash = subprocess.Popen(
+                    ["/usr/bin/python3", "/usr/share/refluxos/home/splash.py"],
+                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                pass
+        if now - steam_seen < HOME_AFTER:
+            continue
         subprocess.Popen(["steam", "steam://rungameid/%d" % steamdata.HOME_GAMEID],
                          env=env,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
