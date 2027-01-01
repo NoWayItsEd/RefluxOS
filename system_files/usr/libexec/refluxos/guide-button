@@ -110,6 +110,7 @@ class Pad:
             raise
         self.guide_down_at = None
         self.guide_passed = False
+        self.down = set()        # buttons Steam's copy currently shows as pressed
 
     def emit(self, kind, code, value):
         now = time.time()
@@ -117,6 +118,19 @@ class Pad:
             os.write(self.ui, EVENT.pack(int(now), int(now % 1 * 1e6), kind, code, value))
         except OSError:
             pass
+
+    def neutral(self):
+        """Let go of everything on Steam's copy: sticks centered, buttons up.
+
+        Used when input is taken away from Steam, so nothing stays held there.
+        """
+        for key in list(self.down):
+            self.emit(EV_KEY, key, 0)
+        self.down.clear()
+        for axis in self.axes:
+            _, low, high, _, _, _ = self.absinfo[axis]
+            self.emit(EV_ABS, axis, 0 if low < 0 else low)
+        self.emit(EV_SYN, 0, 0)
 
     def resync(self):
         """After the menu closes, tell Steam where the sticks really are."""
@@ -305,6 +319,8 @@ class Service:
             return
         self.menu = menu
         self.menu_items = items
+        for pad in self.pads.values():
+            pad.neutral()
 
     def warm_up(self, procs):
         """Start the menu program now so a press only has to open its window."""
@@ -386,18 +402,20 @@ class Service:
         self.home_fd = None
         self.nav = {}
         self.nav_repeat = None
-        self.swallow_until = time.time() + 0.3
+        self.swallow_until = time.time() + 0.15
         for pad in self.pads.values():
             pad.resync()
 
     def check_home_mode(self):
-        """Twice a second: is Home listening? Also notices when it has gone."""
+        """A few times a second: is Home listening? Also notices when it has gone."""
         if self.home_fd is None:
             try:
                 self.home_fd = os.open(INPUT_FIFO, os.O_WRONLY | os.O_NONBLOCK)
             except OSError:
                 return
             self.close_menu()
+            for pad in self.pads.values():
+                pad.neutral()
         else:
             self.home_send("\n")
 
@@ -468,6 +486,11 @@ class Service:
             return
         if now < self.swallow_until and kind == EV_KEY:
             return
+        if kind == EV_KEY:
+            if value:
+                pad.down.add(code)
+            else:
+                pad.down.discard(code)
         try:
             os.write(pad.ui, raw)
         except OSError:
@@ -495,7 +518,7 @@ class Service:
                     self.kill_later = None
             if self.menu and self.menu.poll() is not None:
                 self.finish_menu()
-            if self.pads and now - self.home_check > 0.5:
+            if self.pads and now - self.home_check > 0.2:
                 self.home_check = now
                 self.check_home_mode()
             if self.nav_repeat and self.home_fd is not None and now >= self.nav_repeat[1]:

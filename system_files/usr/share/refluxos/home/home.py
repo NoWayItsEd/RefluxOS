@@ -405,7 +405,8 @@ class Home:
             # page for RefluxOS Home when Home closes.
             subprocess.Popen(["steam", "steam://open/games"],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.quit_at = time.time() + 1.5
+            # As an overlay there is no such page to avoid, so leave at once.
+            self.quit_at = time.time() + (0.1 if self.overlay else 1.5)
         elif tile.kind == "game":
             open(LAUNCH_FLAG, "w").close()
             subprocess.Popen(["steam", "steam://rungameid/" + tile.data["appid"]],
@@ -589,7 +590,7 @@ class Home:
                 elif event.type == B.CONTROLLERDEVICEREMOVED:
                     self.controllers = {}
                     self.open_controllers()
-                elif event.type == B.CONTROLLERBUTTONDOWN:
+                elif event.type == B.CONTROLLERBUTTONDOWN and not self.overlay:
                     b = event.button
                     if b == B.CONTROLLER_BUTTON_DPAD_LEFT:
                         self.move(-1, 0)
@@ -625,7 +626,7 @@ class Home:
                 elif char == "b":
                     self.back()
             # Left stick moves too, with a repeat delay.
-            if now - self.last_axis_move > 0.22:
+            if not self.overlay and now - self.last_axis_move > 0.22:
                 for pad_dev in self.controllers.values():
                     try:
                         lx = pad_dev.get_axis(B.CONTROLLER_AXIS_LEFTX) / 32767.0
