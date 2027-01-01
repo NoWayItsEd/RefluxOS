@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=RefluxOS desktop look
+Exec=/usr/libexec/refluxos/desktop-theme
+OnlyShowIn=KDE;
+NoDisplay=true
+X-KDE-autostart-phase=2
