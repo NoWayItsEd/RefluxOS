@@ -331,7 +331,11 @@ class Home:
         tile = self.rows[self.row][2][self.cols[self.row]]
         if tile.kind == "steam":
             open(STAY_FLAG, "w").close()
-            self.quit_at = time.time()
+            # Point Steam at the library first. Otherwise it shows its own
+            # page for RefluxOS Home when Home closes.
+            subprocess.Popen(["steam", "steam://open/games"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.quit_at = time.time() + 1.5
         elif tile.kind == "game":
             open(LAUNCH_FLAG, "w").close()
             subprocess.Popen(["steam", "steam://rungameid/" + tile.data["appid"]],
