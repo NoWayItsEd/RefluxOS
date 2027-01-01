@@ -35,6 +35,7 @@ RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
 PID_FILE = os.path.join(RUNTIME, "refluxos-home.pid")
 STAY_FLAG = os.path.join(RUNTIME, "refluxos-stay-in-steam")
 LAUNCH_FLAG = os.path.join(RUNTIME, "refluxos-launching")
+APP_FLAG = os.path.join(RUNTIME, "refluxos-home.app")   # exists while a streaming app is open
 APPIMAGE = "/usr/share/refluxos/apps/StreamingServiceLauncher.AppImage"
 
 SERVICES = [
@@ -122,6 +123,8 @@ class Home:
         self.message = None     # (text, until)
         self.quit_at = None
         self.last_axis_move = 0
+        self.leave_app = False   # set by SIGUSR1 (Back to Home in the Xbox-button menu)
+        signal.signal(signal.SIGUSR1, lambda *_: setattr(self, "leave_app", True))
         self.build_rows()
 
     # ---- content ---------------------------------------------------------
@@ -376,9 +379,16 @@ class Home:
             self.message = ("Could not open " + service["name"], time.time() + 4)
             return
         pad = padinput.VirtualInput()
+        self.leave_app = False
+        with open(APP_FLAG, "w") as f:
+            f.write(service["name"])
         try:
             self.streaming_loop(child, pad, service.get("mode", "pointer"))
         finally:
+            try:
+                os.remove(APP_FLAG)
+            except OSError:
+                pass
             pad.close()
             if child.poll() is None:
                 try:
@@ -400,7 +410,7 @@ class Home:
         repeat_at = 0
         wheel_at = 0
         direction = (0, 0)
-        while child.poll() is None:
+        while child.poll() is None and not self.leave_app:
             clock.tick(60)
             now = time.time()
             for event in pygame.event.get():
@@ -586,7 +596,7 @@ def main():
         home.draw()
         pygame.image.save(home.canvas, shot)
         return
-    for flag in (STAY_FLAG, LAUNCH_FLAG):
+    for flag in (STAY_FLAG, LAUNCH_FLAG, APP_FLAG):
         try:
             os.remove(flag)
         except OSError:

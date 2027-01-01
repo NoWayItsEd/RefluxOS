@@ -1,0 +1,12 @@
+[Unit]
+Description=RefluxOS menu on the Xbox button
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+ExecStart=/usr/libexec/refluxos/guide-button
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

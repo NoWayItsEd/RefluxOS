@@ -4,7 +4,7 @@ set -ouex pipefail
 
 # Copy everything in system_files/ onto the system. This includes the boot logo.
 cp -avf "/ctx/system_files"/. /
-chmod 0755 /usr/libexec/refluxos/* /usr/bin/refluxos-power-button
+chmod 0755 /usr/libexec/refluxos/* /usr/bin/refluxos-power-button /usr/bin/refluxos-guide-button
 
 # The name shown in system information, the boot menu and on the network.
 # NAME and ID stay as they are, because Bazzite's own tools look for them.
@@ -53,6 +53,7 @@ curl -fsSL --retry 3 -o "${SSL_DIR}/StreamingServiceLauncher.AppImage" "${SSL_UR
 chmod 0755 "${SSL_DIR}/StreamingServiceLauncher.AppImage" /usr/bin/refluxos-home
 
 systemctl --global enable refluxos-home-session.service
+systemctl --global enable refluxos-guide-button.service
 systemctl enable refluxos-home-shortcut.service
 
 # The boot logo lives inside the early-boot image, so that has to be rebuilt.

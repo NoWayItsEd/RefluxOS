@@ -1,0 +1,11 @@
+#!/bin/bash
+# Turns the RefluxOS Xbox-button menu on or off for this user.
+FLAG="$HOME/.config/refluxos/guide-button"
+case "${1:-}" in
+    on)  mkdir -p "$(dirname "$FLAG")" && touch "$FLAG"
+         echo "Xbox button now opens the RefluxOS menu. Hold it for Steam's menu." ;;
+    off) rm -f "$FLAG"
+         echo "Xbox button is back to Steam's menu." ;;
+    *)   echo "Usage: refluxos-guide-button on|off"
+         [[ -e "$FLAG" ]] && echo "Currently: on" || echo "Currently: off" ;;
+esac

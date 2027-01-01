@@ -1,0 +1,453 @@
+#!/usr/bin/python3
+"""Makes the Xbox button open a RefluxOS menu instead of Steam's.
+
+Steam reads the controller directly, so the only way to keep a button from it
+is to stand in between: this service takes exclusive hold of each real
+gamepad, and offers Steam a copy of it that has every input except the Xbox
+button.
+
+  Xbox button, short press  -> RefluxOS menu (or straight to Home from Steam)
+  Xbox button, held         -> passed through, so Steam's own menu still opens
+
+Only active in Gaming Mode and only while ~/.config/refluxos/guide-button
+exists (see the refluxos-guide-button command). If this service stops for any
+reason, the real controllers are released and Steam sees them again.
+Rumble is not passed through.
+"""
+import fcntl
+import os
+import select
+import signal
+import struct
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, "/usr/share/refluxos/home")
+import steamdata
+
+FLAG = os.path.expanduser("~/.config/refluxos/guide-button")
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+HOME_PID = os.path.join(RUNTIME, "refluxos-home.pid")
+HOME_APP = os.path.join(RUNTIME, "refluxos-home.app")
+STAY_FLAG = os.path.join(RUNTIME, "refluxos-stay-in-steam")
+ME = os.getuid()
+
+EV_SYN, EV_KEY, EV_ABS, EV_FF = 0, 1, 3, 0x15
+BTN_SOUTH, BTN_EAST, BTN_MODE = 0x130, 0x131, 0x13C
+ABS_X, ABS_Y, ABS_HAT0Y = 0, 1, 0x11
+KEY_MAX, ABS_MAX = 0x2FF, 0x3F
+EVENT = struct.Struct("llHHi")
+HOLD_SECONDS = 0.6
+
+
+def _ioc(direction, kind, number, size):
+    return (direction << 30) | (size << 16) | (ord(kind) << 8) | number
+
+
+EVIOCGID = _ioc(2, "E", 0x02, 8)
+EVIOCGRAB = _ioc(1, "E", 0x90, 4)
+UI_DEV_CREATE = _ioc(0, "U", 1, 0)
+UI_DEV_DESTROY = _ioc(0, "U", 2, 0)
+UI_DEV_SETUP = _ioc(1, "U", 3, 92)
+UI_ABS_SETUP = _ioc(1, "U", 4, 28)
+UI_SET_EVBIT = _ioc(1, "U", 100, 4)
+UI_SET_KEYBIT = _ioc(1, "U", 101, 4)
+UI_SET_ABSBIT = _ioc(1, "U", 103, 4)
+
+
+def get_bits(fd, ev, max_code):
+    size = max_code // 8 + 1
+    buf = bytearray(size)
+    fcntl.ioctl(fd, _ioc(2, "E", 0x20 + ev, size), buf)
+    return [code for code in range(max_code + 1) if buf[code // 8] >> (code % 8) & 1]
+
+
+def get_abs(fd, code):
+    buf = bytearray(24)
+    fcntl.ioctl(fd, _ioc(2, "E", 0x40 + code, 24), buf)
+    return struct.unpack("iiiiii", buf)  # value, min, max, fuzz, flat, resolution
+
+
+def get_name(fd):
+    buf = bytearray(80)
+    fcntl.ioctl(fd, _ioc(2, "E", 0x06, 80), buf)
+    return bytes(buf).split(b"\0")[0]
+
+
+class Pad:
+    """One real gamepad, held exclusively, plus the copy that Steam sees."""
+
+    def __init__(self, path):
+        self.path = path
+        self.fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        self.ui = None
+        try:
+            self.keys = get_bits(self.fd, EV_KEY, KEY_MAX)
+            self.axes = get_bits(self.fd, EV_ABS, ABS_MAX)
+            if BTN_MODE not in self.keys or BTN_SOUTH not in self.keys or not self.axes:
+                raise OSError("not a gamepad with an Xbox button")
+            self.absinfo = {a: get_abs(self.fd, a) for a in self.axes}
+            ident = bytearray(8)
+            fcntl.ioctl(self.fd, EVIOCGID, ident)
+            name = get_name(self.fd)[:79]
+            ui = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+            self.ui = ui
+            fcntl.ioctl(ui, UI_SET_EVBIT, EV_KEY)
+            fcntl.ioctl(ui, UI_SET_EVBIT, EV_ABS)
+            for key in self.keys:
+                fcntl.ioctl(ui, UI_SET_KEYBIT, key)
+            for axis in self.axes:
+                fcntl.ioctl(ui, UI_SET_ABSBIT, axis)
+                info = self.absinfo[axis]
+                fcntl.ioctl(ui, UI_ABS_SETUP, struct.pack("HHiiiiii", axis, 0, *info))
+            fcntl.ioctl(ui, UI_DEV_SETUP, bytes(ident) + struct.pack("80sI", name, 0))
+            fcntl.ioctl(ui, UI_DEV_CREATE)
+            fcntl.ioctl(self.fd, EVIOCGRAB, 1)
+        except OSError:
+            self.close()
+            raise
+        self.guide_down_at = None
+        self.guide_passed = False
+
+    def emit(self, kind, code, value):
+        now = time.time()
+        try:
+            os.write(self.ui, EVENT.pack(int(now), int(now % 1 * 1e6), kind, code, value))
+        except OSError:
+            pass
+
+    def resync(self):
+        """After the menu closes, tell Steam where the sticks really are."""
+        for axis in self.axes:
+            try:
+                self.emit(EV_ABS, axis, get_abs(self.fd, axis)[0])
+            except OSError:
+                pass
+        self.emit(EV_SYN, 0, 0)
+
+    def close(self):
+        for fd, destroy in ((self.ui, True), (self.fd, False)):
+            if fd is None:
+                continue
+            try:
+                if destroy:
+                    fcntl.ioctl(fd, UI_DEV_DESTROY)
+                else:
+                    fcntl.ioctl(fd, EVIOCGRAB, 0)
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        self.ui = self.fd = None
+
+
+def is_real_device(path):
+    sys_path = os.path.realpath("/sys/class/input/%s/device" % os.path.basename(path))
+    return "/devices/virtual/" not in sys_path
+
+
+def processes():
+    out = []
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            if os.stat("/proc/" + pid).st_uid != ME:
+                continue
+            with open("/proc/%s/comm" % pid) as f:
+                name = f.read().strip()
+            with open("/proc/%s/cmdline" % pid, "rb") as f:
+                cmd = f.read().replace(b"\0", b" ").decode("utf-8", "replace")
+            with open("/proc/%s/stat" % pid) as f:
+                ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        out.append((int(pid), ppid, name, cmd))
+    return out
+
+
+def steam_env(procs):
+    for pid, _, name, _ in procs:
+        if name == "steam":
+            try:
+                with open("/proc/%d/environ" % pid, "rb") as f:
+                    env = dict(item.decode("utf-8", "replace").split("=", 1)
+                               for item in f.read().split(b"\0") if b"=" in item)
+                env.pop("LD_LIBRARY_PATH", None)
+                env.pop("LD_PRELOAD", None)
+                return env
+            except OSError:
+                pass
+    return dict(os.environ)
+
+
+def home_pid():
+    try:
+        with open(HOME_PID) as f:
+            pid = int(f.read().strip())
+        os.kill(pid, 0)
+        return pid
+    except (OSError, ValueError):
+        return None
+
+
+def game_reapers(procs):
+    tag = "AppId=%d" % steamdata.HOME_APPID
+    return [pid for pid, _, name, cmd in procs
+            if name == "reaper" and "SteamLaunch" in cmd and tag not in cmd]
+
+
+def quit_game(procs):
+    children = {}
+    for pid, ppid, _, _ in procs:
+        children.setdefault(ppid, []).append(pid)
+    victims = []
+    todo = list(game_reapers(procs))
+    roots = set(todo)
+    while todo:
+        for child in children.get(todo.pop(), []):
+            victims.append(child)
+            todo.append(child)
+    for pid in victims:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    return victims, roots
+
+
+class Service:
+    def __init__(self):
+        self.pads = {}
+        self.failed = {}
+        self.menu = None
+        self.menu_items = []
+        self.swallow_until = 0
+        self.kill_later = None
+        self.nav_axis = 0
+        self.last_scan = 0
+
+    # ---- devices ---------------------------------------------------------
+
+    def wanted(self, procs):
+        if not os.path.exists(FLAG):
+            return False
+        return any(name.startswith("gamescope") for _, _, name, _ in procs)
+
+    def scan(self):
+        try:
+            names = sorted(n for n in os.listdir("/dev/input") if n.startswith("event"))
+        except OSError:
+            return
+        for name in names:
+            path = "/dev/input/" + name
+            if path in self.pads or self.failed.get(path, 0) > time.time():
+                continue
+            if not is_real_device(path):
+                continue
+            try:
+                self.pads[path] = Pad(path)
+                print("guide-button: filtering %s" % path, flush=True)
+            except OSError:
+                self.failed[path] = time.time() + 30
+
+    def release_all(self):
+        for pad in self.pads.values():
+            pad.close()
+        self.pads = {}
+        self.close_menu()
+
+    # ---- menu ------------------------------------------------------------
+
+    def open_menu(self, procs):
+        home = home_pid()
+        if home and os.path.exists(HOME_APP):
+            items = [("Resume", "resume"), ("Keyboard", "keyboard"),
+                     ("Back to Home", "home"), ("Steam menu", "steam"), ("Sleep", "sleep")]
+        elif home:
+            items = [("Close", "resume"), ("Steam menu", "steam"), ("Sleep", "sleep")]
+        elif game_reapers(procs):
+            items = [("Resume", "resume"), ("Keyboard", "keyboard"),
+                     ("Quit game", "quit"), ("Steam menu", "steam"), ("Sleep", "sleep")]
+        else:
+            # On Steam's own screens: go straight back to RefluxOS Home.
+            try:
+                os.remove(STAY_FLAG)
+            except OSError:
+                pass
+            return
+        try:
+            self.menu = subprocess.Popen(
+                ["/usr/bin/python3", "/usr/share/refluxos/home/guidemenu.py"]
+                + [label for label, _ in items],
+                env=steam_env(procs), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL)
+            self.menu_items = items
+        except OSError:
+            self.menu = None
+
+    def menu_send(self, char):
+        if self.menu and self.menu.poll() is None:
+            try:
+                self.menu.stdin.write(char.encode() + b"\n")
+                self.menu.stdin.flush()
+            except OSError:
+                pass
+
+    def close_menu(self):
+        if self.menu and self.menu.poll() is None:
+            self.menu.terminate()
+        self.menu = None
+
+    def finish_menu(self):
+        """The menu window closed: act on the choice and hand input back."""
+        choice = -1
+        try:
+            choice = int((self.menu.stdout.read() or b"-1").strip() or -1)
+        except (OSError, ValueError):
+            pass
+        self.menu = None
+        self.swallow_until = time.time() + 0.3
+        for pad in self.pads.values():
+            pad.resync()
+        if not 0 <= choice < len(self.menu_items):
+            return
+        action = self.menu_items[choice][1]
+        procs = processes()
+        if action == "keyboard":
+            subprocess.Popen(["steam", "steam://open/keyboard"], env=steam_env(procs),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif action == "home":
+            pid = home_pid()
+            if pid:
+                os.kill(pid, signal.SIGUSR1)
+        elif action == "quit":
+            victims, _ = quit_game(procs)
+            self.kill_later = (time.time() + 8, victims)
+        elif action == "steam":
+            for pad in self.pads.values():
+                pad.emit(EV_KEY, BTN_MODE, 1)
+                pad.emit(EV_SYN, 0, 0)
+            time.sleep(0.08)
+            for pad in self.pads.values():
+                pad.emit(EV_KEY, BTN_MODE, 0)
+                pad.emit(EV_SYN, 0, 0)
+        elif action == "sleep":
+            subprocess.Popen(["systemctl", "suspend"])
+
+    # ---- events ----------------------------------------------------------
+
+    def handle(self, pad, kind, code, value, raw):
+        now = time.time()
+        if kind == EV_KEY and code == BTN_MODE:
+            if value == 1:
+                pad.guide_down_at = now
+                pad.guide_passed = False
+            elif value == 0:
+                if pad.guide_passed:
+                    pad.emit(EV_KEY, BTN_MODE, 0)
+                    pad.emit(EV_SYN, 0, 0)
+                elif pad.guide_down_at is not None:
+                    if self.menu:
+                        self.menu_send("b")
+                    else:
+                        self.open_menu(processes())
+                pad.guide_down_at = None
+                pad.guide_passed = False
+            return
+        if kind == EV_FF:
+            return
+        if self.menu:
+            if kind == EV_KEY and value == 1:
+                if code == BTN_SOUTH:
+                    self.menu_send("a")
+                elif code == BTN_EAST:
+                    self.menu_send("b")
+            elif kind == EV_ABS and code == ABS_HAT0Y and value:
+                self.menu_send("d" if value > 0 else "u")
+            elif kind == EV_ABS and code == ABS_Y and code in pad.absinfo:
+                _, low, high, _, _, _ = pad.absinfo[code]
+                pos = (value - low) / float(high - low or 1) * 2 - 1
+                direction = 1 if pos > 0.6 else -1 if pos < -0.6 else 0
+                if direction != self.nav_axis:
+                    self.nav_axis = direction
+                    if direction:
+                        self.menu_send("d" if direction > 0 else "u")
+            return
+        if now < self.swallow_until and kind == EV_KEY:
+            return
+        try:
+            os.write(pad.ui, raw)
+        except OSError:
+            pass
+
+    def run(self):
+        while True:
+            now = time.time()
+            if now - self.last_scan > 2:
+                self.last_scan = now
+                if self.wanted(processes()):
+                    self.scan()
+                elif self.pads:
+                    self.release_all()
+                if self.kill_later and now > self.kill_later[0]:
+                    for pid in self.kill_later[1]:
+                        try:
+                            os.kill(pid, signal.SIGKILL)
+                        except OSError:
+                            pass
+                    self.kill_later = None
+            if self.menu and self.menu.poll() is not None:
+                self.finish_menu()
+            # Holding the Xbox button passes it on to Steam.
+            for pad in self.pads.values():
+                if (pad.guide_down_at and not pad.guide_passed and not self.menu
+                        and now - pad.guide_down_at > HOLD_SECONDS):
+                    pad.guide_passed = True
+                    pad.emit(EV_KEY, BTN_MODE, 1)
+                    pad.emit(EV_SYN, 0, 0)
+            fds = {pad.fd: pad for pad in self.pads.values()}
+            if not fds:
+                time.sleep(0.5)
+                continue
+            try:
+                ready, _, _ = select.select(list(fds), [], [], 0.1)
+            except (OSError, ValueError):
+                ready = []
+            for fd in ready:
+                pad = fds[fd]
+                try:
+                    data = os.read(fd, EVENT.size * 64)
+                except BlockingIOError:
+                    continue
+                except OSError:
+                    print("guide-button: %s went away" % pad.path, flush=True)
+                    pad.close()
+                    self.pads.pop(pad.path, None)
+                    continue
+                for offset in range(0, len(data) - EVENT.size + 1, EVENT.size):
+                    raw = data[offset:offset + EVENT.size]
+                    _, _, kind, code, value = EVENT.unpack(raw)
+                    self.handle(pad, kind, code, value, raw)
+
+
+def main():
+    service = Service()
+
+    def stop(*_):
+        service.release_all()
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    try:
+        service.run()
+    finally:
+        service.release_all()
+
+
+if __name__ == "__main__":
+    main()
