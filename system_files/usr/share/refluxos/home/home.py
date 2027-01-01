@@ -242,7 +242,7 @@ class Home:
             color = tuple(tile.data["service"].get("color", PINK))[:3]
             surf.blit(gradient((w, h), lerp(CARD, color, 0.55), lerp(CARD, color, 0.12)), (0, 0))
             pygame.draw.rect(surf, color, (0, h - 8, w, 8))
-            logo = load_logo(tile.name, tile.data["service"].get("logo"), (w - 100, 104))
+            logo = load_logo(tile.name, tile.data["service"].get("logo"), (210, 100))
             if logo:
                 surf.blit(logo, ((w - logo.get_width()) // 2, (h - 8 - logo.get_height()) // 2))
             else:
