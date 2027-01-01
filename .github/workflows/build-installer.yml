@@ -5,6 +5,11 @@ name: Build RefluxOS installer
 on:
   workflow_dispatch:
     inputs:
+      variant:
+        description: "Graphics card the installer is for"
+        type: choice
+        options: [nvidia, amd]
+        default: nvidia
       fedora_version:
         description: "Fedora version of the installer (blank: same as the image)"
         required: false
@@ -20,13 +25,24 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Pick the image
+        run: |
+          if [[ "${{ inputs.variant }}" == "amd" ]]; then
+            echo "IMAGE=ghcr.io/nowayitsed/console-os-amd" >> "${GITHUB_ENV}"
+            echo "ISO=RefluxOS-installer-amd.iso" >> "${GITHUB_ENV}"
+            sed -i 's|ghcr.io/nowayitsed/console-os:latest|ghcr.io/nowayitsed/console-os-amd:latest|g' installer/refluxos.ks
+          else
+            echo "IMAGE=ghcr.io/nowayitsed/console-os" >> "${GITHUB_ENV}"
+            echo "ISO=RefluxOS-installer.iso" >> "${GITHUB_ENV}"
+          fi
+
       - name: Find the Fedora version of the image
         id: version
         run: |
           set -euo pipefail
           VERSION="${{ inputs.fedora_version }}"
           if [[ -z "${VERSION}" ]]; then
-            KERNEL="$(skopeo inspect --config docker://ghcr.io/nowayitsed/console-os:latest \
+            KERNEL="$(skopeo inspect --config docker://${IMAGE}:latest \
               | jq -r '.config.Labels["ostree.linux"] // empty')"
             echo "Kernel in image: ${KERNEL}"
             VERSION="$(grep -oE 'fc[0-9]+' <<<"${KERNEL}" | head -n1 | tr -d 'fc')"
@@ -40,17 +56,17 @@ jobs:
           set -euo pipefail
           mkdir -p out
           sudo podman run --rm --privileged \
-            -v "${PWD}:/work:Z" -e VERSION="${{ steps.version.outputs.fedora }}" \
+            -v "${PWD}:/work:Z" -e VERSION="${{ steps.version.outputs.fedora }}" -e ISO_NAME="${ISO}" \
             "quay.io/fedora/fedora:${{ steps.version.outputs.fedora }}" bash -euxc '
               dnf -y install lorax xorriso curl
               BASE="https://dl.fedoraproject.org/pub/fedora/linux/releases/${VERSION}/Everything/x86_64/iso"
               ISO="$(curl -fsSL "${BASE}/" | grep -oE "Fedora-Everything-netinst-x86_64-${VERSION}-[0-9.]+\.iso" | head -n1)"
               [[ -n "${ISO}" ]]
               curl -fL --retry 3 -o /tmp/netinst.iso "${BASE}/${ISO}"
-              mkksiso --ks /work/installer/refluxos.ks -V RefluxOS /tmp/netinst.iso /work/out/RefluxOS-installer.iso
+              mkksiso --ks /work/installer/refluxos.ks -V RefluxOS /tmp/netinst.iso "/work/out/${ISO_NAME}"
             '
           ls -lh out
-          (cd out && sha256sum RefluxOS-installer.iso | sudo tee RefluxOS-installer.iso.sha256)
+          (cd out && sha256sum "${ISO}" | sudo tee "${ISO}.sha256")
 
       - name: Publish on the Releases page
         env:
@@ -60,6 +76,6 @@ jobs:
           gh release view installer --repo "${{ github.repository }}" >/dev/null 2>&1 || \
             gh release create installer --repo "${{ github.repository }}" \
               --title "RefluxOS installer" \
-              --notes "Write RefluxOS-installer.iso to a USB stick (Rufus in DD mode, or Fedora Media Writer), start the PC from it and follow the installer. It needs an internet connection during installation. Made for PCs with an Nvidia GTX 16xx or RTX graphics card."
+              --notes "Write RefluxOS-installer.iso to a USB stick (Rufus in DD mode, or Fedora Media Writer), start the PC from it and follow the installer. It needs an internet connection during installation. RefluxOS-installer.iso is for PCs with an Nvidia GTX 16xx or RTX graphics card. RefluxOS-installer-amd.iso is for AMD and Intel graphics."
           gh release upload installer --repo "${{ github.repository }}" --clobber \
-            out/RefluxOS-installer.iso out/RefluxOS-installer.iso.sha256
+            "out/${ISO}" "out/${ISO}.sha256"

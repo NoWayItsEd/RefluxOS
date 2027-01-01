@@ -1,0 +1,4 @@
+#!/bin/bash
+# Runs just before Steam starts: if someone picked another profile on RefluxOS
+# Home, make Steam sign in as that account.
+exec /usr/bin/python3 /usr/share/refluxos/home/profiles.py

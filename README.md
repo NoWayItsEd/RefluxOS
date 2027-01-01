@@ -91,12 +91,26 @@ the filter off, Home runs the old way as a Steam app.
 ## Update and settings on Home
 
 The System row has an Update tile, which downloads the newest RefluxOS and then
-offers a restart, and a Settings tile for volume and sound output. Anything
-else (Wi-Fi, Bluetooth) opens Steam's settings for now.
+offers a restart, and a Settings tile for volume, sound output, Wi-Fi,
+Bluetooth pairing and profile PINs. The top right corner shows the network and
+the battery of wireless controllers.
+
+## Profiles
+
+Every Steam account that has signed in on the PC (Steam menu, Power, Switch
+account) is a profile. With two or more, RefluxOS asks "Who's playing?" when
+the PC starts, and the System row gets a Switch profile tile. Switching closes
+Steam and starts it again as the other account. A PIN per profile can be set in
+Settings. The PIN keeps family members out of each other's profile; it is not
+strong security.
 
 ## Installer for other PCs
 
-Run the "Build RefluxOS installer" workflow on the Actions page. It publishes
-`RefluxOS-installer.iso` under Releases: a bootable disc image that installs
-RefluxOS directly, downloading it during installation. The image is built for
-Nvidia GTX 16xx and RTX graphics cards.
+Run the "Build RefluxOS installer" workflow on the Actions page and pick the
+graphics card. It publishes a bootable disc image under Releases that installs
+RefluxOS directly, downloading it during installation:
+
+- `RefluxOS-installer.iso` for Nvidia GTX 16xx and RTX cards
+  (image `ghcr.io/nowayitsed/console-os`)
+- `RefluxOS-installer-amd.iso` for AMD and Intel graphics
+  (image `ghcr.io/nowayitsed/console-os-amd`)

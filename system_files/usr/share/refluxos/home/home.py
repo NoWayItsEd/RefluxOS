@@ -19,6 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import padinput  # noqa: E402
 import panels  # noqa: E402
+import profiles  # noqa: E402
 import steamdata  # noqa: E402
 
 try:
@@ -56,17 +57,19 @@ SERVICES = [
 ]
 
 
-def load_services():
-    """~/.config/refluxos/home.json can replace the list of streaming tiles."""
-    path = os.path.expanduser("~/.config/refluxos/home.json")
-    try:
-        with open(path, encoding="utf-8") as f:
-            services = json.load(f).get("services")
-        if isinstance(services, list) and services:
-            return [s for s in services if isinstance(s, dict) and s.get("name")]
-    except (OSError, ValueError, AttributeError):
-        pass
-    return SERVICES
+def load_services(everything=False):
+    """The streaming tiles. ~/.config/refluxos/home.json can replace the list
+    ("services") and holds the names of the ones switched off ("hidden")."""
+    config = panels.load_config()
+    services = config.get("services")
+    if isinstance(services, list) and services:
+        services = [s for s in services if isinstance(s, dict) and s.get("name")]
+    else:
+        services = SERVICES
+    hidden = config.get("hidden")
+    if everything or not isinstance(hidden, list):
+        return services
+    return [s for s in services if s["name"] not in hidden] or services[:1]
 
 
 def lerp(a, b, t):
@@ -147,6 +150,7 @@ class Home:
         self.panel = None       # an open Update or Settings panel
         self.panel_tick = 0
         self.status = None      # (read at, network and battery state)
+        self.viewer_cache = (None, None)   # the screenshot on screen
         self.message = None     # (text, until)
         self.quit_at = None
         self.last_axis_move = 0
@@ -176,10 +180,21 @@ class Home:
                   Tile("power", "Shut down", (340, 110), action="poweroff"),
                   Tile("panel", "Update", (340, 110), panel="update"),
                   Tile("panel", "Settings", (340, 110), panel="settings")]
+        if len(profiles.accounts()) > 1 or os.environ.get("REFLUXOS_HOME_FAKE"):
+            system.insert(0, Tile("panel", "Switch profile", (340, 110), panel="profile"))
         self.rows = [("Games", 170, games), ("Watch", 580, watch), ("System", 850, system)]
         for _, _, tiles in self.rows:
             for tile in tiles:
                 tile.surface = self.render_tile(tile)
+
+    def service_names(self):
+        return [s["name"] for s in load_services(everything=True)]
+
+    def reload(self):
+        """Apply changed settings: the background and which tiles are shown."""
+        self.background = self.make_background()
+        self.build_rows()
+        self.cols = [min(c, len(tiles) - 1) for c, (_, _, tiles) in zip(self.cols, self.rows)]
 
     def fetch_missing_art(self):
         """Download covers Steam has not cached yet; the main loop swaps them in."""
@@ -201,6 +216,21 @@ class Home:
     def make_background(self):
         bg = pygame.Surface((W, H))
         bg.fill(BG)
+        picture = panels.load_config().get("background")
+        if isinstance(picture, str) and os.path.exists(picture):
+            # The owner's own picture, filling the screen and dimmed so tiles stay readable.
+            try:
+                image = pygame.image.load(picture).convert()
+                scale = max(W / image.get_width(), H / image.get_height())
+                image = pygame.transform.smoothscale(
+                    image, (int(image.get_width() * scale) + 1, int(image.get_height() * scale) + 1))
+                bg.blit(image, ((W - image.get_width()) // 2, (H - image.get_height()) // 2))
+                shade = pygame.Surface((W, H), pygame.SRCALPHA)
+                shade.fill((10, 8, 20, 150))
+                bg.blit(shade, (0, 0))
+                return bg
+            except (pygame.error, OSError):
+                bg.fill(BG)
         glow = pygame.Surface((W, H), pygame.SRCALPHA)
         for cx, cy, radius, color in ((250, -80, 900, PURPLE), (1750, 1150, 800, PINK)):
             for i in range(40):
@@ -413,13 +443,16 @@ class Home:
         self.canvas.blit(self.f_label.render(panel.title, True, MUTED), (box.x + 56, box.y + 36))
         field = pygame.Rect(box.x + 56, box.y + 96, box.w - 112, 84)
         pygame.draw.rect(self.canvas, (12, 10, 22), field, border_radius=16)
-        shown = panel.text[-46:] + "|"
+        shown = panel.shown() + "|"
         text = self.f_tile.render(shown, True, WHITE)
         self.canvas.blit(text, (field.x + 24, field.centery - text.get_height() // 2))
         y = field.bottom + 36
         for r, keys in enumerate(rows):
             last = r == len(rows) - 1
-            widths = [150, 150, 380, 180, 180] if last else [100] * len(keys)
+            if panel.digits:
+                widths = [180] * len(keys)
+            else:
+                widths = [150, 150, 380, 180, 180] if last else [100] * len(keys)
             x = box.centerx - (sum(widths) + 12 * (len(keys) - 1)) // 2
             for c, key in enumerate(keys):
                 cell = pygame.Rect(x, y + r * 92, widths[c], 78)
@@ -427,14 +460,87 @@ class Home:
                     self.canvas.blit(round_corners(gradient(cell.size, PURPLE, PINK), 14), cell)
                 else:
                     pygame.draw.rect(self.canvas, (44, 38, 70), cell, border_radius=14)
-                label = (self.f_label if last else self.f_tile).render(key, True, WHITE)
+                label = (self.f_label if len(key) > 1 else self.f_tile).render(key, True, WHITE)
                 self.canvas.blit(label, (cell.centerx - label.get_width() // 2,
                                          cell.centery - label.get_height() // 2))
                 x += widths[c] + 12
         text = self.f_small.render(panel.hint, True, MUTED)
         self.canvas.blit(text, (box.x + 56, box.bottom - 56))
 
+    def draw_profiles(self):
+        """Who's playing? One round picture and name per Steam account."""
+        panel = self.panel
+        self.canvas.blit(self.background, (0, 0))
+        title = self.f_big.render(panel.title, True, WHITE)
+        self.canvas.blit(title, (W // 2 - title.get_width() // 2, 190))
+        users = panel.users[:6]
+        size, gap = 220, 70
+        x = W // 2 - (len(users) * size + (len(users) - 1) * gap) // 2
+        y = 400
+        for i, user in enumerate(users):
+            focused = i == panel.focus
+            if focused:
+                ring = round_corners(gradient((size + 20, size + 20), PURPLE, PINK), (size + 20) // 2)
+                self.canvas.blit(ring, (x - 10, y - 10))
+            face = None
+            if user["avatar"]:
+                try:
+                    face = pygame.transform.smoothscale(
+                        pygame.image.load(user["avatar"]).convert_alpha(), (size, size))
+                except (pygame.error, OSError):
+                    face = None
+            if face is None:
+                face = gradient((size, size), (58, 44, 110), (120, 50, 120))
+                letter = self.f_big.render(user["name"][:1].upper(), True, WHITE)
+                face.blit(letter, (size // 2 - letter.get_width() // 2,
+                                   size // 2 - letter.get_height() // 2))
+            self.canvas.blit(round_corners(face, size // 2), (x, y))
+            name = self.f_tile.render(user["name"][:14], True, WHITE if focused else MUTED)
+            self.canvas.blit(name, (x + size // 2 - name.get_width() // 2, y + size + 36))
+            if profiles.has_pin(user["id"]):
+                lock = self.f_small.render("PIN", True, MUTED)
+                self.canvas.blit(lock, (x + size // 2 - lock.get_width() // 2, y + size + 88))
+            x += size + gap
+        if panel.note:
+            note = self.f_label.render(panel.note, True, (240, 90, 90))
+            self.canvas.blit(note, (W // 2 - note.get_width() // 2, 310))
+        hint = self.f_small.render(panel.hint, True, MUTED)
+        self.canvas.blit(hint, (W // 2 - hint.get_width() // 2, H - 120))
+
+    def draw_viewer(self):
+        """A full-screen picture from the screenshots gallery."""
+        panel = self.panel
+        self.canvas.fill((0, 0, 0))
+        path = panel.current()
+        if path != self.viewer_cache[0]:
+            image = None
+            try:
+                image = pygame.image.load(path).convert()
+                scale = min(W / image.get_width(), H / image.get_height())
+                image = pygame.transform.smoothscale(
+                    image, (int(image.get_width() * scale), int(image.get_height() * scale)))
+            except (pygame.error, OSError, TypeError):
+                image = None
+            self.viewer_cache = (path, image)
+        image = self.viewer_cache[1]
+        if image:
+            self.canvas.blit(image, ((W - image.get_width()) // 2, (H - image.get_height()) // 2))
+        else:
+            text = self.f_title.render("No screenshots yet", True, MUTED)
+            self.canvas.blit(text, (W // 2 - text.get_width() // 2, H // 2 - 30))
+        label = self.f_small.render(panel.hint, True, WHITE)
+        bar = pygame.Surface((label.get_width() + 48, 52), pygame.SRCALPHA)
+        bar.fill((0, 0, 0, 170))
+        self.canvas.blit(bar, (W // 2 - bar.get_width() // 2, H - 84))
+        self.canvas.blit(label, (W // 2 - label.get_width() // 2, H - 84 + 12))
+
     def draw_panel(self):
+        if getattr(self.panel, "profile_picker", False):
+            self.draw_profiles()
+            return
+        if getattr(self.panel, "viewer", False):
+            self.draw_viewer()
+            return
         shade = pygame.Surface((W, H), pygame.SRCALPHA)
         shade.fill((8, 6, 16, 225))
         self.canvas.blit(shade, (0, 0))
@@ -585,6 +691,8 @@ class Home:
         elif tile.kind == "panel":
             if tile.data["panel"] == "update":
                 self.panel = panels.UpdatePanel()
+            elif tile.data["panel"] == "profile":
+                self.panel = panels.ProfilePanel(self)
             else:
                 self.panel = panels.SettingsPanel(self)
         elif tile.kind == "power":
@@ -896,6 +1004,18 @@ def main():
         elif os.environ.get("REFLUXOS_HOME_PANEL") == "keyboard":
             home.panel = panels.KeyboardPanel(home, "Password for Bell204", None, print)
             home.panel.text = "hunter2"
+        elif os.environ.get("REFLUXOS_HOME_PANEL") in ("profile", "pin"):
+            home.panel = panels.ProfilePanel(home, mandatory=True)
+            home.panel.users = [
+                {"id": "1", "account": "a", "name": "Ed", "current": True, "avatar": None},
+                {"id": "2", "account": "b", "name": "Dad", "current": False, "avatar": None}]
+            if os.environ.get("REFLUXOS_HOME_PANEL") == "pin":
+                home.panel = panels.KeyboardPanel(home, "PIN for Dad", None, print, digits=True)
+                home.panel.text = "12"
+        elif os.environ.get("REFLUXOS_HOME_PANEL") == "welcome":
+            home.panel = panels.WelcomePanel(home)
+        elif os.environ.get("REFLUXOS_HOME_PANEL") == "apps":
+            home.panel = panels.AppsPanel(home)
         elif os.environ.get("REFLUXOS_HOME_PANEL") == "update":
             home.panel = panels.UpdatePanel()
         if os.environ.get("REFLUXOS_HOME_DIALOG"):
@@ -920,6 +1040,14 @@ def main():
             if overlay:
                 home.overlay = True
                 home.open_fifo()
+            if profiles.pending():
+                # Steam is running, so the switch asked for before did not happen.
+                profiles.clear_pending()
+                home.message = ("Could not switch profile", time.time() + 6)
+            elif panels.profile_needed():
+                home.panel = panels.ProfilePanel(home, mandatory=True)
+            elif panels.welcome_needed():
+                home.panel = panels.WelcomePanel(home)
             home.run()
     finally:
         try:

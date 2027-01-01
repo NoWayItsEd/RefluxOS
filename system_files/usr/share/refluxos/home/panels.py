@@ -1,10 +1,16 @@
 """The Update and Settings panels of RefluxOS Home."""
+import glob
+import json
 import os
 import re
 import subprocess
 import threading
 import time
 
+import profiles
+
+CONFIG = os.path.expanduser("~/.config/refluxos/home.json")
+WELCOME_DONE = os.path.expanduser("~/.config/refluxos/welcome-done")
 UPDATE_REQUEST = "/run/refluxos/update-request"
 UPDATE_STATUS = "/run/refluxos/update-status"
 
@@ -14,6 +20,27 @@ def run(args, timeout=4):
         return subprocess.run(args, capture_output=True, text=True, timeout=timeout).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
+
+
+def load_config():
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            config = json.load(f)
+        return config if isinstance(config, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_config(**changes):
+    config = load_config()
+    for key, value in changes.items():
+        if value is None:
+            config.pop(key, None)
+        else:
+            config[key] = value
+    os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
+    with open(CONFIG, "w", encoding="utf-8") as f:
+        json.dump(config, f, indent=1)
 
 
 def call(args, timeout=30):
@@ -133,6 +160,11 @@ class SettingsPanel:
             rows.append(("output", "Sound output", label[:34]))
         rows.append(("wifi", "Wi-Fi", self.wifi))
         rows.append(("bluetooth", "Bluetooth", self.bluetooth))
+        rows.append(("apps", "Streaming apps", "Choose"))
+        rows.append(("background", "Background", "Choose"))
+        rows.append(("shots", "Screenshots", "View"))
+        if len(profiles.accounts()) > 0:
+            rows.append(("pins", "Profile PINs", "Open"))
         rows.append(("steam", "More settings", "Open Steam settings"))
         return rows
 
@@ -167,6 +199,14 @@ class SettingsPanel:
             return WifiPanel(self.home)
         elif kind == "bluetooth":
             return BluetoothPanel(self.home)
+        elif kind == "pins":
+            return PinPanel(self.home)
+        elif kind == "apps":
+            return AppsPanel(self.home)
+        elif kind == "background":
+            return BackgroundPanel(self.home)
+        elif kind == "shots":
+            return ScreenshotsPanel(self.home)
         elif kind == "steam":
             self.home.open_steam("steam://open/settings")
             return False
@@ -525,17 +565,23 @@ class KeyboardPanel:
     keyboard = True
     hint = "A  Type        B  Delete, or cancel when empty"
 
-    def __init__(self, home, title, parent, done):
+    def __init__(self, home, title, parent, done, digits=False):
         self.home = home
         self.title = title
         self.parent = parent
         self.done = done
+        self.digits = digits      # a PIN pad: numbers only, shown as dots
         self.text = ""
         self.page = "abc"
-        self.row = 1
+        self.row = 0 if digits else 1
         self.col = 0
 
+    def shown(self):
+        return "●" * len(self.text) if self.digits else self.text[-46:]
+
     def key_rows(self):
+        if self.digits:
+            return [list("123"), list("456"), list("789"), ["Delete", "0", "Done"]]
         special = list(SPECIAL)
         special[1] = "abc" if self.page == "#+=" else "#+="
         return [list(row) for row in KEY_PAGES[self.page]] + [special]
@@ -554,7 +600,10 @@ class KeyboardPanel:
     def select(self):
         rows = self.key_rows()
         key = rows[self.row][min(self.col, len(rows[self.row]) - 1)]
-        if self.row < len(rows) - 1:
+        if self.digits and key.isdigit():
+            if len(self.text) < 8:
+                self.text += key
+        elif self.row < len(rows) - 1:
             self.text += key
             if self.page == "ABC":
                 self.page = "abc"
@@ -568,9 +617,8 @@ class KeyboardPanel:
         elif key == "Delete":
             self.text = self.text[:-1]
         elif key == "Done":
-            if self.text:
-                self.done(self.text)
-            return self.parent
+            result = self.done(self.text) if self.text else None
+            return self.parent if result is None else result
         return True
 
     def back(self):
@@ -578,3 +626,267 @@ class KeyboardPanel:
             self.text = self.text[:-1]
             return self
         return self.parent
+
+
+# ---- profiles ---------------------------------------------------------------
+
+def profile_needed():
+    """Ask who is playing: more than one Steam account, and nobody picked yet."""
+    return len(profiles.accounts()) > 1 and not os.path.exists(profiles.chosen_flag())
+
+
+class ProfilePanel:
+    """Who's playing? Picks the Steam account to use."""
+    animated = False
+    profile_picker = True
+    title = "Who's playing?"
+
+    def __init__(self, home, mandatory=False):
+        self.home = home
+        self.mandatory = mandatory
+        self.users = profiles.accounts()
+        self.focus = 0
+        for i, user in enumerate(self.users):
+            if user["current"]:
+                self.focus = i
+        self.note = ""
+
+    @property
+    def hint(self):
+        return "A  Choose" if self.mandatory else "A  Choose        B  Back"
+
+    def move(self, dx, dy):
+        if dx and self.users:
+            self.focus = max(0, min(len(self.users) - 1, self.focus + dx))
+
+    def back(self):
+        return self if self.mandatory else None
+
+    def select(self):
+        if not self.users:
+            return False
+        user = self.users[self.focus]
+        if profiles.has_pin(user["id"]):
+            def check(pin):
+                if profiles.check_pin(user["id"], pin):
+                    return self.enter(user)
+                self.note = "Wrong PIN"
+                return self
+            return KeyboardPanel(self.home, "PIN for " + user["name"][:24], self, check,
+                                 digits=True)
+        return self.enter(user)
+
+    def enter(self, user):
+        try:
+            open(profiles.chosen_flag(), "w").close()
+        except OSError:
+            pass
+        if user["current"]:
+            return False
+        profiles.request_switch(user["account"])
+        self.home.message = ("Switching to " + user["name"][:20], time.time() + 60)
+        # Steam closes, the session starts again and signs in as the new profile.
+        subprocess.Popen(["steam", "-shutdown"], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+        return False
+
+
+class PinPanel(ListPanel):
+    name = "Profile PINs"
+    hint = "A  Set or remove a PIN        B  Back"
+
+    def all_rows(self):
+        return [("pin", user["name"][:30], "PIN set" if profiles.has_pin(user["id"]) else "No PIN",
+                 user) for user in profiles.accounts()] or [("none", "No Steam account yet", "")]
+
+    def select(self):
+        rows, _ = self.window()
+        row = rows[self.index]
+        if row[0] != "pin":
+            return True
+        user = row[3]
+        if profiles.has_pin(user["id"]):
+            def remove(pin):
+                if profiles.check_pin(user["id"], pin):
+                    profiles.set_pin(user["id"], "")
+                    self.say("PIN removed", 6)
+                else:
+                    self.say("Wrong PIN", 6)
+            return KeyboardPanel(self.home, "Current PIN for " + user["name"][:20], self, remove,
+                                 digits=True)
+
+        def save(pin):
+            profiles.set_pin(user["id"], pin)
+            self.say("PIN set", 6)
+        return KeyboardPanel(self.home, "New PIN for " + user["name"][:20], self, save,
+                             digits=True)
+
+
+# ---- which streaming tiles to show ---------------------------------------------
+
+class AppsPanel(ListPanel):
+    name = "Streaming apps"
+    hint = "A  Show or hide        B  Done"
+
+    def __init__(self, home, then=None):
+        super().__init__(home)
+        self.then = then          # where B leads; Settings when None
+        self.names = home.service_names()
+        hidden = load_config().get("hidden")
+        self.hidden = set(hidden) if isinstance(hidden, list) else set()
+
+    def all_rows(self):
+        return [("app", name, "Hidden" if name in self.hidden else "Shown") for name in self.names]
+
+    def select(self):
+        rows, _ = self.window()
+        name = rows[self.index][1]
+        self.hidden.symmetric_difference_update({name})
+        save_config(hidden=sorted(self.hidden))
+        self.home.reload()
+        return True
+
+    def back(self):
+        return None if self.then == "home" else SettingsPanel(self.home)
+
+
+# ---- background picture -------------------------------------------------------
+
+def find_pictures():
+    """Pictures the owner could use as a background: their Pictures folder,
+    ~/.config/refluxos/backgrounds, and the top of any USB stick."""
+    folders = [os.path.expanduser("~/Pictures"), os.path.expanduser("~/.config/refluxos/backgrounds")]
+    folders += glob.glob("/run/media/*/*") + glob.glob("/run/media/*/*/Pictures")
+    found = []
+    for folder in folders:
+        for pattern in ("*.png", "*.jpg", "*.jpeg", "*.PNG", "*.JPG", "*.webp"):
+            found += glob.glob(os.path.join(folder, pattern))
+    return sorted(set(found))[:200]
+
+
+class BackgroundPanel(ListPanel):
+    name = "Background"
+    hint = "A  Use        B  Back        Pictures come from the Pictures folder or a USB stick"
+
+    def __init__(self, home):
+        super().__init__(home)
+        self.pictures = find_pictures()
+
+    def all_rows(self):
+        current = load_config().get("background")
+        rows = [("default", "RefluxOS", "" if current else "In use")]
+        for path in self.pictures:
+            rows.append(("picture", os.path.basename(path)[:40],
+                         "In use" if path == current else "", path))
+        return rows
+
+    def select(self):
+        rows, _ = self.window()
+        row = rows[self.index]
+        path = row[3] if row[0] == "picture" else None
+        if path and "/run/media/" in path:
+            # Keep a copy, so it still works when the USB stick is gone.
+            keep = os.path.expanduser("~/.config/refluxos/backgrounds")
+            os.makedirs(keep, exist_ok=True)
+            copy = os.path.join(keep, os.path.basename(path))
+            try:
+                with open(path, "rb") as src, open(copy, "wb") as dst:
+                    dst.write(src.read())
+                path = copy
+            except OSError:
+                self.say("Could not copy the picture", 6)
+                return True
+        save_config(background=path)
+        self.home.reload()
+        return True
+
+
+# ---- screenshots --------------------------------------------------------------
+
+class ScreenshotsPanel:
+    """Steam's screenshots, newest first, one per screen."""
+    animated = False
+    viewer = True
+    title = "Screenshots"
+
+    def __init__(self, home):
+        self.home = home
+        root = os.path.expanduser("~/.local/share/Steam/userdata")
+        shots = glob.glob(os.path.join(root, "*", "760", "remote", "*", "screenshots", "*.jpg"))
+        shots += glob.glob(os.path.join(root, "*", "760", "remote", "*", "screenshots", "*.png"))
+
+        def when(path):
+            try:
+                return os.path.getmtime(path)
+            except OSError:
+                return 0
+        self.shots = sorted(shots, key=when, reverse=True)
+        self.index = 0
+
+    def current(self):
+        return self.shots[self.index] if self.shots else None
+
+    @property
+    def hint(self):
+        if not self.shots:
+            return "B  Back"
+        return "%d of %d        ◀ ▶  Next        B  Back" % (self.index + 1, len(self.shots))
+
+    def move(self, dx, dy):
+        if self.shots and dx:
+            self.index = (self.index + dx) % len(self.shots)
+
+    def select(self):
+        return True
+
+    def back(self):
+        return SettingsPanel(self.home)
+
+
+# ---- first start --------------------------------------------------------------
+
+def welcome_needed():
+    return not os.path.exists(WELCOME_DONE)
+
+
+class WelcomePanel:
+    """Shown once, the first time Home starts."""
+    animated = False
+    title = "Welcome to RefluxOS"
+
+    def __init__(self, home):
+        self.home = home
+        self.step = 0
+
+    def lines(self):
+        if self.step == 0:
+            return ["Your games, streaming apps and settings are here.",
+                    "Tap the Xbox button for the RefluxOS menu.",
+                    "Hold it for Steam's own menu."], "A  Next"
+        return ["Two more things before you play:",
+                "Choose which streaming apps to show.",
+                "Update and Wi-Fi are in the System row."], \
+            "A  Choose streaming apps        B  Skip"
+
+    def move(self, dx, dy):
+        pass
+
+    def finish(self):
+        try:
+            os.makedirs(os.path.dirname(WELCOME_DONE), exist_ok=True)
+            open(WELCOME_DONE, "w").close()
+        except OSError:
+            pass
+
+    def select(self):
+        if self.step == 0:
+            self.step = 1
+            return True
+        self.finish()
+        return AppsPanel(self.home, then="home")
+
+    def back(self):
+        if self.step == 0:
+            return self
+        self.finish()
+        return None

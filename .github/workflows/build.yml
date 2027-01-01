@@ -22,8 +22,22 @@ concurrency:
 
 jobs:
   build_push:
-    name: Build and push image
+    name: Build and push image (${{ matrix.variant }})
     runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Nvidia GTX 16xx / RTX cards. This is the image RefluxOS started with.
+          - variant: nvidia
+            suffix: ""
+            base: ghcr.io/ublue-os/bazzite-deck-nvidia:stable
+          # AMD and Intel graphics.
+          - variant: amd
+            suffix: "-amd"
+            base: ghcr.io/ublue-os/bazzite-deck:stable
+    env:
+      BASE_IMAGE: ${{ matrix.base }}
 
     permissions:
       contents: write   # to keep the file list of the last build (see "What changed")
@@ -49,7 +63,7 @@ jobs:
       - name: Image Name
         id: image-name
         run: |
-          IMAGE_NAME=$(just image_name)
+          IMAGE_NAME="$(just image_name)${{ matrix.suffix }}"
 
           echo "IMAGE_NAME=${IMAGE_NAME}" >> $GITHUB_ENV
 
@@ -78,6 +92,7 @@ jobs:
       # differs from the build before. This shows why an update is as big as it is.
       - name: What changed since the last build
         continue-on-error: true
+        if: matrix.variant == 'nvidia'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
