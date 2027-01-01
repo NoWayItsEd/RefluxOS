@@ -1,10 +1,13 @@
+# The image RefluxOS is built on. The build also makes an AMD/Intel version
+# from bazzite-deck:stable. This line has to come before the first FROM.
+ARG BASE_IMAGE=ghcr.io/ublue-os/bazzite-deck-nvidia:stable
+
 # Allow build scripts to be referenced without being copied into the final image
 FROM scratch AS ctx
 COPY build_files /
 COPY system_files /system_files
 
 # Base Image. The build also makes an AMD/Intel version from bazzite-deck:stable.
-ARG BASE_IMAGE=ghcr.io/ublue-os/bazzite-deck-nvidia:stable
 FROM ${BASE_IMAGE}
 ## Other possible base images include:
 # FROM ghcr.io/ublue-os/bazzite:testing
