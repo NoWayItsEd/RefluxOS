@@ -11,6 +11,7 @@ A console-style gaming OS for a living-room PC, built on [Bazzite](https://bazzi
   and goes back to the console menu without it.
 - Adds YouTube, Netflix, Prime Video and Disney+ to the menu the first time
   each person signs in to Steam.
+- Shows the RefluxOS logo and startup animation in place of Bazzite's.
 - Updates itself, and can be rolled back to the previous version from the boot menu.
 
 ## How it is built
