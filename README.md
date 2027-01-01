@@ -43,6 +43,23 @@ GitHub builds the OS image every day from the files here and publishes it to
 A RefluxOS installer USB of its own is not available yet: the standard image
 builder does not recognise Bazzite-based systems ("Build disk images" fails).
 
+## Changing the animations
+
+Replace these two files, keeping their names, and push:
+
+- `system_files/usr/share/refluxos/animations/startup.webm` (shown when the console menu starts)
+- `system_files/usr/share/refluxos/animations/sleep.webm` (shown when the PC goes to sleep)
+
+## Power button
+
+It puts the PC to sleep by default. To make it shut down instead:
+
+```
+sudo refluxos-power-button shutdown
+```
+
+Use `sleep` to change it back, then restart.
+
 ## Turning the desktop lock off
 
 ```

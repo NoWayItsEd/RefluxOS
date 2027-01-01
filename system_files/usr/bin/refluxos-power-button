@@ -1,0 +1,26 @@
+#!/usr/bin/bash
+# Chooses what the PC's power button does: sleep (default) or shut down.
+#   sudo refluxos-power-button sleep
+#   sudo refluxos-power-button shutdown
+# Restart the PC afterwards.
+conf=/etc/systemd/logind.conf.d/zz-refluxos-power.conf
+case "${1:-}" in
+    shutdown)
+        [[ $EUID -eq 0 ]] || { echo "Run this with sudo."; exit 1; }
+        mkdir -p "$(dirname "$conf")"
+        printf '[Login]\nHandlePowerKey=poweroff\nHandlePowerKeyLongPress=poweroff\n' > "$conf"
+        # Steam's own power button helper would still put the PC to sleep, so turn it off.
+        systemctl --global mask steamos-powerbuttond.service
+        echo "The power button will shut the PC down. Restart to apply."
+        ;;
+    sleep)
+        [[ $EUID -eq 0 ]] || { echo "Run this with sudo."; exit 1; }
+        rm -f "$conf"
+        systemctl --global unmask steamos-powerbuttond.service
+        echo "The power button will put the PC to sleep. Restart to apply."
+        ;;
+    *)
+        if [[ -f "$conf" ]]; then echo "Power button: shut down"; else echo "Power button: sleep"; fi
+        echo "Change it with: sudo refluxos-power-button sleep|shutdown"
+        ;;
+esac

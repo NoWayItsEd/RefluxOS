@@ -1,0 +1,5 @@
+[General]
+LogoPath=/usr/share/pixmaps/refluxos-logo.png
+Name=RefluxOS
+Website=https://github.com/NoWayItsEd/console-os
+Variant=Built on Bazzite
