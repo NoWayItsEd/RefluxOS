@@ -29,16 +29,19 @@ GitHub builds the OS image every day from the files here and publishes it to
 
 ## Installing
 
-**Installer USB:** run the "Build disk images" workflow, download the ISO it
-produces, and write it to a USB stick with Fedora Media Writer.
+1. Install [Bazzite](https://bazzite.gg) from its own installer USB. Choose Desktop,
+   Nvidia (GTX 16xx or RTX series), KDE, and Steam Gaming Mode.
+2. On first start, switch to the desktop (Steam button > Power > Switch to Desktop),
+   open the Terminal app and run:
 
-**From Bazzite:** install Bazzite, open a terminal in desktop mode and run:
+   ```
+   sudo bootc switch ghcr.io/nowayitsed/console-os:latest
+   ```
 
-```
-sudo bootc switch ghcr.io/nowayitsed/console-os:latest
-```
+3. Restart. The PC now runs RefluxOS and updates from this repository.
 
-Then restart.
+A RefluxOS installer USB of its own is not available yet: the standard image
+builder does not recognise Bazzite-based systems ("Build disk images" fails).
 
 ## Turning the desktop lock off
 
