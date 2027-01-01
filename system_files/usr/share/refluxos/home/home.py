@@ -39,7 +39,7 @@ LAUNCH_FLAG = os.path.join(RUNTIME, "refluxos-launching")
 APP_FLAG = os.path.join(RUNTIME, "refluxos-home.app")   # exists while a streaming app is open
 REQUEST_FILE = os.path.join(RUNTIME, "refluxos-app.request")   # streaming app to open
 INPUT_FIFO = os.path.join(RUNTIME, "refluxos-home.input")       # controller input from the filter
-GUIDE_FLAG = os.path.expanduser("~/.config/refluxos/guide-button")
+GUIDE_FLAG = os.path.expanduser("~/.config/refluxos/guide-button-off")   # on unless this exists
 LEGACY_FLAG = os.path.join(RUNTIME, "refluxos-home.legacy")   # session asked for the old full-screen Home
 APPIMAGE = "/usr/share/refluxos/apps/StreamingServiceLauncher.AppImage"
 
@@ -677,7 +677,7 @@ def overlay_mode_expected():
             return False     # the session just asked for the old full-screen Home
     except OSError:
         pass
-    return os.path.exists(GUIDE_FLAG)
+    return not os.path.exists(GUIDE_FLAG)
 
 
 def main():

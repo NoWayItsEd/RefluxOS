@@ -9,8 +9,8 @@ button.
   Xbox button, short press  -> RefluxOS menu (or straight to Home from Steam)
   Xbox button, held         -> passed through, so Steam's own menu still opens
 
-Only active in Gaming Mode and only while ~/.config/refluxos/guide-button
-exists (see the refluxos-guide-button command). If this service stops for any
+Only active in Gaming Mode and unless ~/.config/refluxos/guide-button-off
+is absent (see the refluxos-guide-button command). If this service stops for any
 reason, the real controllers are released and Steam sees them again.
 Rumble is not passed through.
 """
@@ -26,7 +26,7 @@ import time
 sys.path.insert(0, "/usr/share/refluxos/home")
 import steamdata
 
-FLAG = os.path.expanduser("~/.config/refluxos/guide-button")
+FLAG = os.path.expanduser("~/.config/refluxos/guide-button-off")   # on unless this exists
 RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
 HOME_PID = os.path.join(RUNTIME, "refluxos-home.pid")
 HOME_APP = os.path.join(RUNTIME, "refluxos-home.app")
@@ -240,7 +240,7 @@ class Service:
     # ---- devices ---------------------------------------------------------
 
     def wanted(self, procs):
-        if not os.path.exists(FLAG):
+        if os.path.exists(FLAG):
             return False
         return any(name.startswith("gamescope") for _, _, name, _ in procs)
 

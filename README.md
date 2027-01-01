@@ -73,12 +73,12 @@ sudo touch /etc/refluxos/desktop-unlocked
 
 Based on the [Universal Blue image template](https://github.com/ublue-os/image-template).
 
-## Xbox button menu (experimental, off by default)
+## Xbox button menu (on by default)
 
-`refluxos-guide-button on` makes a short press of the Xbox button open a
+A short press of the Xbox button open a
 RefluxOS menu (Resume, Keyboard, Quit game or Back to Home, Steam menu, Sleep)
 instead of Steam's menu. Holding the button still opens Steam's menu.
-`refluxos-guide-button off` puts it back. It works by holding the real
+`refluxos-guide-button off` turns it off, `on` turns it back on. It works by holding the real
 controller exclusively and giving Steam a copy without the Xbox button, so
 rumble is not passed through while it is on.
 

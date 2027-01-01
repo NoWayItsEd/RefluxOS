@@ -17,7 +17,7 @@ RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
 PID_FILE = os.path.join(RUNTIME, "refluxos-home.pid")
 STAY_FLAG = os.path.join(RUNTIME, "refluxos-stay-in-steam")
 LAUNCH_FLAG = os.path.join(RUNTIME, "refluxos-launching")
-GUIDE_FLAG = os.path.expanduser("~/.config/refluxos/guide-button")
+GUIDE_FLAG = os.path.expanduser("~/.config/refluxos/guide-button-off")   # on unless this exists
 LEGACY_FLAG = os.path.join(RUNTIME, "refluxos-home.legacy")
 ME = os.getuid()
 SPLASH_AFTER = 6    # seconds after Steam's interface starts
@@ -121,7 +121,7 @@ def main():
         # Overlay mode: with the Xbox-button filter running, Home is drawn on
         # top of Steam instead of being started as a Steam app, so Steam shows
         # no "playing" status. The filter feeds it the controller.
-        filter_running = os.path.exists(GUIDE_FLAG) and any(
+        filter_running = not os.path.exists(GUIDE_FLAG) and any(
             "refluxos/guide-button" in cmd for _, _, cmd in procs)
         if filter_running:
             subprocess.Popen(["/usr/bin/python3", "/usr/share/refluxos/home/home.py", "--overlay"],

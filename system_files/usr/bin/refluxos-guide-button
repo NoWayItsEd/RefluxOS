@@ -1,11 +1,12 @@
 #!/bin/bash
-# Turns the RefluxOS Xbox-button menu on or off for this user.
-FLAG="$HOME/.config/refluxos/guide-button"
+# Turns the RefluxOS Xbox-button menu (and the overlay Home that depends on
+# it) on or off for this user. It is on unless switched off here.
+FLAG="$HOME/.config/refluxos/guide-button-off"
 case "${1:-}" in
-    on)  mkdir -p "$(dirname "$FLAG")" && touch "$FLAG"
-         echo "Xbox button now opens the RefluxOS menu. Hold it for Steam's menu." ;;
-    off) rm -f "$FLAG"
-         echo "Xbox button is back to Steam's menu." ;;
+    on)  rm -f "$FLAG"
+         echo "Xbox button opens the RefluxOS menu. Hold it for Steam's menu." ;;
+    off) mkdir -p "$(dirname "$FLAG")" && touch "$FLAG"
+         echo "Xbox button is back to Steam's menu. Restart to get the old Home." ;;
     *)   echo "Usage: refluxos-guide-button on|off"
-         [[ -e "$FLAG" ]] && echo "Currently: on" || echo "Currently: off" ;;
+         [[ -e "$FLAG" ]] && echo "Currently: off" || echo "Currently: on" ;;
 esac
