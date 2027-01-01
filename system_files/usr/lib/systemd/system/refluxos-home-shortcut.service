@@ -1,0 +1,12 @@
+[Unit]
+Description=Add RefluxOS Home to Steam
+After=local-fs.target systemd-user-sessions.service
+Before=display-manager.service sddm.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/refluxos/add-home-shortcut
+TimeoutStartSec=20
+
+[Install]
+WantedBy=multi-user.target

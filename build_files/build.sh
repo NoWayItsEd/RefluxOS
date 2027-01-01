@@ -25,8 +25,35 @@ install -Dm0644 "${ANIMATIONS}/sleep.webm" /usr/share/ublue-os/bazzite/bazzite-s
 install -Dm0644 "${ANIMATIONS}/sleep.webm" /usr/share/ublue-os/bazzite/bazzite-suspend-oled.webm
 
 # Adds the streaming apps to the console menu the first time each person signs in.
-systemctl --global enable refluxos-first-run.service
 systemctl --global enable refluxos-animations.service
+
+### RefluxOS Home: the home screen shown in front of Steam
+
+# pygame draws the home screen. Use Fedora's package, or pip if it is missing.
+dnf5 install -y python3-pygame || {
+    dnf5 install -y python3-pip
+    pip install --prefix=/usr pygame-ce
+}
+python3 -c "import pygame; from pygame._sdl2 import controller; print('pygame', pygame.version.ver)"
+
+# The streaming tiles open StreamingServiceLauncher (an Electron build with
+# Widevine), the same app Bazzite's own "get-media-app" uses.
+SSL_DIR=/usr/share/refluxos/apps
+SSL_REPO=aarron-lee/StreamingServiceLauncher
+mkdir -p "${SSL_DIR}"
+SSL_URL="$(curl -fsSL --retry 3 "https://api.github.com/repos/${SSL_REPO}/releases/latest" \
+    | jq -r '.assets[] | select(.name | test(".*AppImage$")) | .browser_download_url' | head -n1 || true)"
+if [[ -z "${SSL_URL}" ]]; then
+    SSL_TAG="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${SSL_REPO}/releases/latest" | sed 's|.*/tag/||')"
+    SSL_URL="https://github.com$(curl -fsSL "https://github.com/${SSL_REPO}/releases/expanded_assets/${SSL_TAG}" \
+        | grep -o "/${SSL_REPO}/releases/download/[^\"]*AppImage" | head -n1)"
+fi
+curl -fsSL --retry 3 -o "${SSL_DIR}/StreamingServiceLauncher.AppImage" "${SSL_URL}"
+[[ "$(stat -c %s "${SSL_DIR}/StreamingServiceLauncher.AppImage")" -gt 50000000 ]]
+chmod 0755 "${SSL_DIR}/StreamingServiceLauncher.AppImage" /usr/bin/refluxos-home
+
+systemctl --global enable refluxos-home-session.service
+systemctl enable refluxos-home-shortcut.service
 
 # The boot logo lives inside the early-boot image, so that has to be rebuilt.
 # This is the same command Bazzite uses for its own builds.

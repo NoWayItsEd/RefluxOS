@@ -1,0 +1,10 @@
+[Unit]
+Description=Keep RefluxOS Home in front of Steam in Gaming Mode
+
+[Service]
+ExecStart=/usr/libexec/refluxos/home-session
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,206 @@
+"""Read Steam's library and write the RefluxOS Home shortcut into Steam."""
+import glob
+import os
+import re
+import struct
+import zlib
+
+STEAM_ROOT = os.path.expanduser("~/.local/share/Steam")
+HOME_EXE = '"/usr/bin/refluxos-home"'
+HOME_NAME = "RefluxOS Home"
+HOME_APPID = (zlib.crc32((HOME_EXE + HOME_NAME).encode()) | 0x80000000) & 0xFFFFFFFF
+HOME_GAMEID = (HOME_APPID << 32) | 0x02000000
+
+# Things Steam installs that are not games.
+NOT_GAMES = {"228980", "1070560", "1391110", "1628350", "1493710", "2180100",
+             "961940", "1826330", "2805730", "3658110"}
+NOT_GAME_NAMES = ("proton", "steam linux runtime", "steamworks common")
+
+
+def text_vdf_value(text, key):
+    m = re.search(r'"%s"\s+"([^"]*)"' % re.escape(key), text, re.I)
+    return m.group(1) if m else ""
+
+
+def library_folders():
+    folders = [STEAM_ROOT]
+    try:
+        with open(os.path.join(STEAM_ROOT, "steamapps", "libraryfolders.vdf"),
+                  encoding="utf-8", errors="replace") as f:
+            for path in re.findall(r'"path"\s+"([^"]*)"', f.read()):
+                path = path.replace("\\\\", "/")
+                if os.path.realpath(path) not in [os.path.realpath(p) for p in folders]:
+                    folders.append(path)
+    except OSError:
+        pass
+    return folders
+
+
+def find_art(appid):
+    cache = os.path.join(STEAM_ROOT, "appcache", "librarycache")
+    candidates = [os.path.join(cache, "%s_library_600x900.jpg" % appid),
+                  os.path.join(cache, appid, "library_600x900.jpg")]
+    candidates += sorted(glob.glob(os.path.join(cache, appid, "**", "library_600x900*.jpg"),
+                                   recursive=True))
+    candidates += sorted(glob.glob(os.path.join(cache, appid, "**", "library_capsule*.jpg"),
+                                   recursive=True))
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def installed_games():
+    """Installed Steam games, most recently played first."""
+    games = {}
+    for folder in library_folders():
+        for manifest in glob.glob(os.path.join(folder, "steamapps", "appmanifest_*.acf")):
+            try:
+                with open(manifest, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                continue
+            appid = text_vdf_value(text, "appid")
+            name = text_vdf_value(text, "name")
+            if not appid or not name or appid in NOT_GAMES:
+                continue
+            if name.lower().startswith(NOT_GAME_NAMES):
+                continue
+            try:
+                last = int(text_vdf_value(text, "LastPlayed") or 0)
+            except ValueError:
+                last = 0
+            games[appid] = {"appid": appid, "name": name, "last": last,
+                            "art": find_art(appid)}
+    return sorted(games.values(), key=lambda g: (-g["last"], g["name"].lower()))
+
+
+# ---- binary shortcuts.vdf -------------------------------------------------
+
+def _read_cstr(data, pos):
+    end = data.index(b"\x00", pos)
+    return data[pos:end].decode("utf-8", "replace"), end + 1
+
+
+def _parse_map(data, pos):
+    out = []
+    while True:
+        kind = data[pos]
+        pos += 1
+        if kind == 0x08:
+            return out, pos
+        key, pos = _read_cstr(data, pos)
+        if kind == 0x00:
+            value, pos = _parse_map(data, pos)
+        elif kind == 0x01:
+            value, pos = _read_cstr(data, pos)
+        elif kind == 0x02:
+            value = struct.unpack_from("<i", data, pos)[0]
+            pos += 4
+        else:
+            raise ValueError("unknown type %r in shortcuts.vdf" % kind)
+        out.append((key, value))
+
+
+def _dump_map(items):
+    out = b""
+    for key, value in items:
+        k = key.encode() + b"\x00"
+        if isinstance(value, list):
+            out += b"\x00" + k + _dump_map(value)
+        elif isinstance(value, str):
+            out += b"\x01" + k + value.encode() + b"\x00"
+        else:
+            out += b"\x02" + k + struct.pack("<i", value)
+    return out + b"\x08"
+
+
+def _signed(n):
+    return n - (1 << 32) if n >= (1 << 31) else n
+
+
+def home_entry():
+    return [
+        ("appid", _signed(HOME_APPID)),
+        ("AppName", HOME_NAME),
+        ("Exe", HOME_EXE),
+        ("StartDir", '"/usr/share/refluxos/home/"'),
+        ("icon", "/usr/share/pixmaps/refluxos-logo.png"),
+        ("ShortcutPath", ""),
+        ("LaunchOptions", ""),
+        ("IsHidden", 0),
+        ("AllowDesktopConfig", 1),
+        ("AllowOverlay", 1),
+        ("OpenVR", 0),
+        ("Devkit", 0),
+        ("DevkitGameID", ""),
+        ("DevkitOverrideAppID", 0),
+        ("LastPlayTime", 0),
+        ("FlatpakAppID", ""),
+        ("tags", []),
+    ]
+
+
+def steam_user_dirs():
+    dirs = []
+    for path in glob.glob(os.path.join(STEAM_ROOT, "userdata", "*")):
+        name = os.path.basename(path)
+        if name.isdigit() and name != "0" and os.path.isdir(path):
+            dirs.append(path)
+    return dirs
+
+
+def shortcut_present(user_dir):
+    try:
+        with open(os.path.join(user_dir, "config", "shortcuts.vdf"), "rb") as f:
+            return HOME_EXE.encode() in f.read()
+    except OSError:
+        return False
+
+
+def add_home_shortcut(user_dir):
+    """Add RefluxOS Home to one Steam user's shortcuts. True if the file changed."""
+    config = os.path.join(user_dir, "config")
+    path = os.path.join(config, "shortcuts.vdf")
+    shortcuts = []
+    if os.path.isfile(path) and os.path.getsize(path) > 0:
+        with open(path, "rb") as f:
+            data = f.read()
+        if HOME_EXE.encode() in data:
+            return False
+        root, _ = _parse_map(data, 0)
+        for key, value in root:
+            if key.lower() == "shortcuts" and isinstance(value, list):
+                shortcuts = [v for _, v in value]
+    shortcuts.append(home_entry())
+    body = _dump_map([("shortcuts", [(str(i), s) for i, s in enumerate(shortcuts)])])
+    os.makedirs(config, exist_ok=True)
+    tmp = path + ".refluxos-tmp"
+    with open(tmp, "wb") as f:
+        f.write(body)
+    os.replace(tmp, path)
+    return True
+
+
+def install_grid_art(user_dir):
+    import shutil
+    grid = os.path.join(user_dir, "config", "grid")
+    os.makedirs(grid, exist_ok=True)
+    art = "/usr/share/refluxos/home/art"
+    for src, dst in (("portrait.png", "%dp.png"), ("landscape.png", "%d.png"),
+                     ("hero.png", "%d_hero.png"), ("logo.png", "%d_logo.png")):
+        s = os.path.join(art, src)
+        d = os.path.join(grid, dst % HOME_APPID)
+        if os.path.isfile(s) and not os.path.isfile(d):
+            shutil.copyfile(s, d)
+
+
+if __name__ == "__main__":
+    # Run before Steam starts (see refluxos-home-shortcut.service).
+    for user_dir in steam_user_dirs():
+        try:
+            changed = add_home_shortcut(user_dir)
+            install_grid_art(user_dir)
+            print("%s: %s" % (user_dir, "added" if changed else "already there"))
+        except Exception as err:  # never block the boot over this
+            print("%s: failed: %s" % (user_dir, err))

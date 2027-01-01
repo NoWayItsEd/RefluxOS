@@ -9,8 +9,13 @@ A console-style gaming OS for a living-room PC, built on [Bazzite](https://bazzi
 - Includes the Nvidia driver, Steam and Xbox controller support from Bazzite.
 - Keeps the desktop for the owner: switching to it asks for the owner password,
   and goes back to the console menu without it.
-- Adds YouTube, Netflix, Prime Video and Disney+ to the menu the first time
-  each person signs in to Steam.
+- Shows RefluxOS Home in front of Steam: installed games, streaming tiles
+  (YouTube, Netflix, Prime Video, Disney+, Crave, Twitch, Spotify) and
+  sleep, restart and shut down. In a streaming app the controller works as
+  a pointer (left stick, A to click, B for back, right stick to scroll);
+  click the right stick to switch between pointer and arrow keys, and hold
+  View + Menu for a second to return to Home. The tiles can be changed in
+  `~/.config/refluxos/home.json`.
 - Shows the RefluxOS logo and startup animation in place of Bazzite's.
 - Updates itself, and can be rolled back to the previous version from the boot menu.
 

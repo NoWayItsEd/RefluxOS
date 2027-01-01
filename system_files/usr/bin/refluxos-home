@@ -1,0 +1,5 @@
+#!/bin/bash
+# RefluxOS Home, started by Steam as a non-Steam shortcut.
+# Steam's own library paths can break system Python, so drop them first.
+unset LD_LIBRARY_PATH LD_PRELOAD PYTHONHOME PYTHONPATH
+exec /usr/bin/python3 /usr/share/refluxos/home/home.py "$@"

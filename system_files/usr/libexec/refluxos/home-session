@@ -1,0 +1,125 @@
+#!/usr/bin/python3
+"""Keeps RefluxOS Home in front of Steam while in Gaming Mode.
+
+Starts Home through Steam once Steam is up, and again whenever no game or
+app is running. Gives up quietly if Home keeps failing, so the worst case is
+plain Steam.
+"""
+import os
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, "/usr/share/refluxos/home")
+import steamdata
+
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+PID_FILE = os.path.join(RUNTIME, "refluxos-home.pid")
+STAY_FLAG = os.path.join(RUNTIME, "refluxos-stay-in-steam")
+LAUNCH_FLAG = os.path.join(RUNTIME, "refluxos-launching")
+ME = os.getuid()
+
+
+def processes():
+    """(pid, name, cmdline) of this user's processes."""
+    out = []
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            if os.stat("/proc/" + pid).st_uid != ME:
+                continue
+            with open("/proc/%s/comm" % pid) as f:
+                name = f.read().strip()
+            with open("/proc/%s/cmdline" % pid, "rb") as f:
+                cmd = f.read().replace(b"\0", b" ").decode("utf-8", "replace")
+        except OSError:
+            continue
+        out.append((int(pid), name, cmd))
+    return out
+
+
+def home_running():
+    try:
+        with open(PID_FILE) as f:
+            pid = int(f.read().strip())
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            return b"home.py" in f.read()
+    except (OSError, ValueError):
+        return False
+
+
+def steam_env(pid):
+    env = {}
+    try:
+        with open("/proc/%d/environ" % pid, "rb") as f:
+            for item in f.read().split(b"\0"):
+                if b"=" in item:
+                    key, value = item.split(b"=", 1)
+                    env[key.decode("utf-8", "replace")] = value.decode("utf-8", "replace")
+    except OSError:
+        return dict(os.environ)
+    for key in ("LD_LIBRARY_PATH", "LD_PRELOAD"):
+        env.pop(key, None)
+    return env
+
+
+def main():
+    steam_seen = None
+    failures = 0
+    next_try = 0
+    launched_at = None
+    while True:
+        time.sleep(2)
+        procs = processes()
+        names = [name for _, name, _ in procs]
+        in_gaming_mode = any(n.startswith("gamescope") for n in names)
+        steam = [pid for pid, name, _ in procs if name == "steam"]
+        ready = in_gaming_mode and steam and "steamwebhelper" in names
+        if not ready:
+            steam_seen = None
+            continue
+        now = time.time()
+        steam_seen = steam_seen or now
+        if home_running():
+            if launched_at and now - launched_at > 20:
+                failures = 0
+                launched_at = None
+            continue
+        game_running = any(name == "reaper" and "SteamLaunch" in cmd for _, name, cmd in procs)
+        if game_running:
+            # A game was started, so come back to Home when it closes.
+            for flag in (STAY_FLAG, LAUNCH_FLAG):
+                try:
+                    os.remove(flag)
+                except OSError:
+                    pass
+            launched_at = None
+            continue
+        if os.path.exists(STAY_FLAG):
+            launched_at = None
+            continue
+        try:
+            if now - os.path.getmtime(LAUNCH_FLAG) < 90:
+                launched_at = None
+                continue
+        except OSError:
+            pass
+        if launched_at:
+            if now < next_try:
+                continue         # still waiting for Home to appear
+            failures += 1        # Home never appeared, or closed within 20 s
+            launched_at = None
+        if failures >= 3 or now < next_try or now - steam_seen < 12:
+            continue
+        if not any(steamdata.shortcut_present(d) for d in steamdata.steam_user_dirs()):
+            continue
+        subprocess.Popen(["steam", "steam://rungameid/%d" % steamdata.HOME_GAMEID],
+                         env=steam_env(steam[0]),
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        launched_at = now
+        next_try = now + 25
+
+
+if __name__ == "__main__":
+    main()

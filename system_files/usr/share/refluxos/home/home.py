@@ -1,0 +1,603 @@
+#!/usr/bin/python3
+"""RefluxOS Home: the console home screen shown in front of Steam."""
+import json
+import math
+import os
+import signal
+import subprocess
+import sys
+import time
+
+os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+os.environ["SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"] = "1"
+
+import pygame  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import padinput  # noqa: E402
+import steamdata  # noqa: E402
+
+try:
+    from pygame._sdl2 import controller as sdl_controller
+except Exception:  # pragma: no cover
+    sdl_controller = None
+
+W, H = 1920, 1080
+BG = (16, 14, 26)
+PURPLE = (150, 84, 255)
+PINK = (238, 86, 196)
+WHITE = (245, 242, 250)
+MUTED = (160, 152, 180)
+CARD = (34, 30, 52)
+
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+PID_FILE = os.path.join(RUNTIME, "refluxos-home.pid")
+STAY_FLAG = os.path.join(RUNTIME, "refluxos-stay-in-steam")
+LAUNCH_FLAG = os.path.join(RUNTIME, "refluxos-launching")
+APPIMAGE = "/usr/share/refluxos/apps/StreamingServiceLauncher.AppImage"
+
+SERVICES = [
+    {"name": "YouTube", "color": [255, 48, 64], "app": "youtube", "mode": "keys"},
+    {"name": "Netflix", "color": [229, 9, 20], "app": "netflix", "mode": "pointer"},
+    {"name": "Prime Video", "color": [26, 152, 255], "app": "amazonPrimeVideo", "mode": "pointer"},
+    {"name": "Disney+", "color": [30, 200, 210], "app": "disneyPlus", "mode": "pointer"},
+    {"name": "Crave", "color": [0, 170, 240], "url": "https://www.crave.ca/", "mode": "pointer"},
+    {"name": "Twitch", "color": [145, 70, 255], "url": "https://www.twitch.tv/", "mode": "pointer"},
+    {"name": "Spotify", "color": [30, 215, 96], "app": "spotify", "mode": "pointer"},
+]
+
+
+def load_services():
+    """~/.config/refluxos/home.json can replace the list of streaming tiles."""
+    path = os.path.expanduser("~/.config/refluxos/home.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            services = json.load(f).get("services")
+        if isinstance(services, list) and services:
+            return [s for s in services if isinstance(s, dict) and s.get("name")]
+    except (OSError, ValueError, AttributeError):
+        pass
+    return SERVICES
+
+
+def lerp(a, b, t):
+    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+def rounded_mask(size, radius):
+    mask = pygame.Surface(size, pygame.SRCALPHA)
+    pygame.draw.rect(mask, (255, 255, 255, 255), mask.get_rect(), border_radius=radius)
+    return mask
+
+
+def round_corners(surface, radius):
+    out = surface.convert_alpha()
+    out.blit(rounded_mask(out.get_size(), radius), (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+    return out
+
+
+def gradient(size, left, right, vertical=False):
+    w, h = size
+    strip = pygame.Surface((2, 1) if not vertical else (1, 2))
+    strip.set_at((0, 0), left)
+    strip.set_at((1, 0) if not vertical else (0, 1), right)
+    return pygame.transform.smoothscale(strip, (w, h))
+
+
+class Tile:
+    def __init__(self, kind, name, size, **data):
+        self.kind, self.name, self.size, self.data = kind, name, size, data
+        self.surface = None
+
+
+class Home:
+    def __init__(self, screen):
+        self.screen = screen
+        self.canvas = pygame.Surface((W, H))
+        font_dir = os.path.join(HERE, "fonts")
+        regular = os.path.join(font_dir, "Inter-Regular.otf")
+        bold = os.path.join(font_dir, "Inter-SemiBold.otf")
+        if not os.path.isfile(regular):
+            regular = bold = pygame.font.match_font("inter,notosans,cantarell,dejavusans")
+        self.f_small = pygame.font.Font(regular, 24)
+        self.f_label = pygame.font.Font(bold, 28)
+        self.f_tile = pygame.font.Font(bold, 34)
+        self.f_title = pygame.font.Font(bold, 40)
+        self.f_big = pygame.font.Font(bold, 56)
+        self.background = self.make_background()
+        self.logo = None
+        try:
+            logo = pygame.image.load("/usr/share/pixmaps/refluxos-logo.png").convert_alpha()
+            self.logo = pygame.transform.smoothscale(logo, (72, 72))
+        except (pygame.error, FileNotFoundError):
+            pass
+        self.controllers = {}
+        self.rows = []
+        self.row = 0
+        self.cols = [0, 0, 0]
+        self.scroll = [0.0, 0.0, 0.0]
+        self.focus_anim = 1.0
+        self.dialog = None      # (title, action)
+        self.message = None     # (text, until)
+        self.quit_at = None
+        self.last_axis_move = 0
+        self.build_rows()
+
+    # ---- content ---------------------------------------------------------
+
+    def build_rows(self):
+        games = [Tile("steam", "Steam Library", (220, 330))]
+        if os.environ.get("REFLUXOS_HOME_FAKE"):
+            found = [{"appid": str(i), "name": n, "art": None} for i, n in enumerate(
+                ["Rocket League", "Forza Horizon 5", "Hades II", "It Takes Two",
+                 "EA SPORTS FC 26", "Stardew Valley", "Overcooked! 2"])]
+        else:
+            found = steamdata.installed_games()
+        for g in found:
+            games.append(Tile("game", g["name"], (220, 330), appid=g["appid"], art=g["art"]))
+        watch = [Tile("service", s["name"], (340, 190), service=s) for s in load_services()]
+        system = [Tile("power", "Sleep", (340, 110), action="suspend"),
+                  Tile("power", "Restart", (340, 110), action="reboot"),
+                  Tile("power", "Shut down", (340, 110), action="poweroff")]
+        self.rows = [("Games", 170, games), ("Watch", 580, watch), ("System", 850, system)]
+        for _, _, tiles in self.rows:
+            for tile in tiles:
+                tile.surface = self.render_tile(tile)
+
+    def make_background(self):
+        bg = pygame.Surface((W, H))
+        bg.fill(BG)
+        glow = pygame.Surface((W, H), pygame.SRCALPHA)
+        for cx, cy, radius, color in ((250, -80, 900, PURPLE), (1750, 1150, 800, PINK)):
+            for i in range(40):
+                r = int(radius * (1 - i / 40))
+                pygame.draw.circle(glow, color + (3,), (cx, cy), r)
+        bg.blit(glow, (0, 0))
+        return bg
+
+    def wrap(self, text, font, width):
+        lines, line = [], ""
+        for word in text.split():
+            trial = (line + " " + word).strip()
+            if font.size(trial)[0] <= width or not line:
+                line = trial
+            else:
+                lines.append(line)
+                line = word
+        if line:
+            lines.append(line)
+        return lines[:4]
+
+    def render_tile(self, tile):
+        w, h = tile.size
+        surf = pygame.Surface((w, h), pygame.SRCALPHA)
+        if tile.kind == "game" and tile.data.get("art"):
+            try:
+                art = pygame.image.load(tile.data["art"]).convert()
+                surf.blit(pygame.transform.smoothscale(art, (w, h)), (0, 0))
+                return round_corners(surf, 18)
+            except pygame.error:
+                pass
+        if tile.kind == "steam":
+            surf.blit(gradient((w, h), PURPLE, PINK, vertical=True), (0, 0))
+            if self.logo:
+                big = pygame.transform.smoothscale(self.logo, (120, 120))
+                surf.blit(big, ((w - 120) // 2, 70))
+            for i, line in enumerate(("Steam", "Library")):
+                text = self.f_tile.render(line, True, WHITE)
+                surf.blit(text, ((w - text.get_width()) // 2, 210 + i * 42))
+        elif tile.kind == "game":
+            surf.blit(gradient((w, h), (52, 40, 92), (30, 26, 48), vertical=True), (0, 0))
+            lines = self.wrap(tile.name, self.f_label, w - 36)
+            y = (h - len(lines) * 36) // 2
+            for i, line in enumerate(lines):
+                text = self.f_label.render(line, True, WHITE)
+                surf.blit(text, ((w - text.get_width()) // 2, y + i * 36))
+        elif tile.kind == "service":
+            color = tuple(tile.data["service"].get("color", PINK))[:3]
+            surf.blit(gradient((w, h), lerp(CARD, color, 0.55), lerp(CARD, color, 0.12)), (0, 0))
+            pygame.draw.rect(surf, color, (0, h - 8, w, 8))
+            text = self.f_title.render(tile.name, True, WHITE)
+            surf.blit(text, ((w - text.get_width()) // 2, (h - text.get_height()) // 2 - 4))
+        else:
+            surf.fill(CARD)
+            text = self.f_tile.render(tile.name, True, WHITE)
+            surf.blit(text, ((w - text.get_width()) // 2, (h - text.get_height()) // 2))
+        return round_corners(surf, 18)
+
+    # ---- drawing ---------------------------------------------------------
+
+    def draw(self):
+        c = self.canvas
+        c.blit(self.background, (0, 0))
+        x = 90
+        if self.logo:
+            c.blit(self.logo, (x, 44))
+            x += 92
+        name = self.f_big.render("Reflux", True, WHITE)
+        c.blit(name, (x, 46))
+        c.blit(self.f_big.render("OS", True, PINK), (x + name.get_width(), 46))
+        clock = self.f_title.render(time.strftime("%-I:%M %p"), True, WHITE)
+        c.blit(clock, (W - 90 - clock.get_width(), 56))
+
+        for r, (label, y, tiles) in enumerate(self.rows):
+            active = r == self.row
+            c.blit(self.f_label.render(label, True, WHITE if active else MUTED), (90, y))
+            gap = 28
+            tx = 90 - self.scroll[r]
+            for i, tile in enumerate(tiles):
+                w, h = tile.size
+                if tx + w > -50 and tx < W + 50:
+                    focused = active and i == self.cols[r]
+                    self.draw_tile(tile, tx, y + 48, focused)
+                tx += w + gap
+        for r, (label, y, tiles) in enumerate(self.rows):
+            if r == self.row and tiles[self.cols[r]].kind == "game":
+                tile = tiles[self.cols[r]]
+                text = self.f_small.render(tile.name, True, WHITE)
+                c.blit(text, (W - 90 - text.get_width(), y + 4))
+
+        hint = "A  Select        In an app: hold View + Menu to come back here"
+        c.blit(self.f_small.render(hint, True, MUTED), (90, H - 56))
+
+        if self.dialog:
+            self.draw_overlay(self.dialog[0], "A  Yes          B  No")
+        elif self.message:
+            self.draw_overlay(self.message[0], "")
+
+        if self.screen.get_size() == (W, H):
+            self.screen.blit(c, (0, 0))
+        else:
+            pygame.transform.smoothscale(c, self.screen.get_size(), self.screen)
+        pygame.display.flip()
+
+    def draw_tile(self, tile, x, y, focused):
+        c = self.canvas
+        w, h = tile.size
+        if not focused:
+            c.blit(tile.surface, (x, y))
+            return
+        grow = 1 + 0.07 * self.focus_anim
+        nw, nh = int(w * grow), int(h * grow)
+        nx, ny = int(x - (nw - w) / 2), int(y - (nh - h) / 2)
+        border = 6
+        ring = gradient((nw + border * 2, nh + border * 2), PURPLE, PINK)
+        ring = round_corners(ring, 24)
+        c.blit(ring, (nx - border, ny - border))
+        c.blit(pygame.transform.smoothscale(tile.surface, (nw, nh)), (nx, ny))
+
+    def draw_overlay(self, title, sub):
+        shade = pygame.Surface((W, H), pygame.SRCALPHA)
+        shade.fill((8, 6, 16, 215))
+        self.canvas.blit(shade, (0, 0))
+        box = pygame.Rect(0, 0, 820, 300)
+        box.center = (W // 2, H // 2)
+        pygame.draw.rect(self.canvas, CARD, box, border_radius=28)
+        text = self.f_big.render(title, True, WHITE)
+        self.canvas.blit(text, (box.centerx - text.get_width() // 2, box.y + (80 if sub else 115)))
+        if sub:
+            text = self.f_label.render(sub, True, MUTED)
+            self.canvas.blit(text, (box.centerx - text.get_width() // 2, box.y + 190))
+
+    # ---- input -----------------------------------------------------------
+
+    def open_controllers(self):
+        if sdl_controller is None:
+            return
+        for i in range(pygame.joystick.get_count()):
+            if i not in self.controllers and sdl_controller.is_controller(i):
+                try:
+                    self.controllers[i] = sdl_controller.Controller(i)
+                except pygame.error:
+                    pass
+
+    def move(self, dx, dy):
+        if self.dialog:
+            return
+        if dy:
+            self.row = max(0, min(len(self.rows) - 1, self.row + dy))
+        if dx:
+            tiles = self.rows[self.row][2]
+            self.cols[self.row] = max(0, min(len(tiles) - 1, self.cols[self.row] + dx))
+        self.focus_anim = 0.0
+
+    def update_scroll(self):
+        moving = False
+        for r, (_, _, tiles) in enumerate(self.rows):
+            left = sum(t.size[0] + 28 for t in tiles[:self.cols[r]])
+            width = tiles[self.cols[r]].size[0]
+            target = self.scroll[r]
+            if left - target < 0:
+                target = left
+            elif left + width - target > W - 180:
+                target = left + width - (W - 180)
+            if abs(target - self.scroll[r]) > 0.5:
+                self.scroll[r] += (target - self.scroll[r]) * 0.25
+                moving = True
+            else:
+                self.scroll[r] = target
+        if self.focus_anim < 1.0:
+            self.focus_anim = min(1.0, self.focus_anim + 0.12)
+            moving = True
+        return moving
+
+    def select(self):
+        if self.dialog:
+            action = self.dialog[1]
+            self.dialog = None
+            subprocess.Popen(["systemctl", action])
+            return
+        tile = self.rows[self.row][2][self.cols[self.row]]
+        if tile.kind == "steam":
+            open(STAY_FLAG, "w").close()
+            self.quit_at = time.time()
+        elif tile.kind == "game":
+            open(LAUNCH_FLAG, "w").close()
+            subprocess.Popen(["steam", "steam://rungameid/" + tile.data["appid"]],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.message = ("Starting " + tile.name[:24], time.time() + 30)
+            self.quit_at = time.time() + 5
+        elif tile.kind == "service":
+            self.run_service(tile.data["service"])
+        elif tile.kind == "power":
+            if tile.data["action"] == "suspend":
+                subprocess.Popen(["systemctl", "suspend"])
+            else:
+                self.dialog = (tile.name + "?", tile.data["action"])
+
+    def back(self):
+        self.dialog = None
+
+    # ---- streaming apps --------------------------------------------------
+
+    def run_service(self, service):
+        if not os.path.isfile(APPIMAGE):
+            self.message = ("Streaming app is missing", time.time() + 4)
+            return
+        env = dict(os.environ)
+        args = [APPIMAGE, "--no-sandbox"]
+        if service.get("url"):
+            env["APP_URL"] = service["url"]
+            if service.get("user_agent"):
+                env["USER_AGENT"] = service["user_agent"]
+        else:
+            args.insert(1, "--appname=" + service.get("app", ""))
+        self.message = ("Opening " + service["name"], time.time() + 60)
+        self.draw()
+        try:
+            child = subprocess.Popen(args, env=env, start_new_session=True,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            self.message = ("Could not open " + service["name"], time.time() + 4)
+            return
+        pad = padinput.VirtualInput()
+        try:
+            self.streaming_loop(child, pad, service.get("mode", "pointer"))
+        finally:
+            pad.close()
+            if child.poll() is None:
+                try:
+                    os.killpg(child.pid, signal.SIGTERM)
+                    child.wait(timeout=5)
+                except (OSError, subprocess.TimeoutExpired):
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+            self.message = None
+            pygame.event.clear()
+
+    def streaming_loop(self, child, pad, mode):
+        B = pygame
+        clock = pygame.time.Clock()
+        held = {}
+        combo_since = None
+        repeat_at = 0
+        wheel_at = 0
+        direction = (0, 0)
+        while child.poll() is None:
+            clock.tick(60)
+            now = time.time()
+            for event in pygame.event.get():
+                if event.type == B.CONTROLLERDEVICEADDED:
+                    self.open_controllers()
+                elif event.type == B.CONTROLLERBUTTONDOWN:
+                    held[event.button] = now
+                    b = event.button
+                    if b == B.CONTROLLER_BUTTON_RIGHTSTICK:
+                        mode = "keys" if mode == "pointer" else "pointer"
+                    elif b == B.CONTROLLER_BUTTON_A:
+                        if mode == "pointer":
+                            pad.key(padinput.BTN_LEFT, True)
+                        else:
+                            pad.tap(padinput.KEY_ENTER)
+                    elif b == B.CONTROLLER_BUTTON_B:
+                        if mode == "pointer":
+                            pad.tap(padinput.KEY_LEFTALT, padinput.KEY_LEFT)
+                        else:
+                            pad.tap(padinput.KEY_ESC)
+                    elif b == B.CONTROLLER_BUTTON_X:
+                        pad.tap(padinput.KEY_SPACE)
+                    elif b == B.CONTROLLER_BUTTON_Y:
+                        pad.tap(padinput.KEY_F)
+                elif event.type == B.CONTROLLERBUTTONUP:
+                    since = held.pop(event.button, now)
+                    b = event.button
+                    if b == B.CONTROLLER_BUTTON_A and mode == "pointer":
+                        pad.key(padinput.BTN_LEFT, False)
+                    elif now - since < 0.4 and combo_since is None:
+                        if b == B.CONTROLLER_BUTTON_START:
+                            pad.tap(padinput.KEY_ENTER)
+                        elif b == B.CONTROLLER_BUTTON_BACK:
+                            pad.tap(padinput.KEY_ESC)
+            # Hold View + Menu for one second to return to Home.
+            if B.CONTROLLER_BUTTON_START in held and B.CONTROLLER_BUTTON_BACK in held:
+                combo_since = combo_since or now
+                if now - combo_since > 1.0:
+                    return
+            elif not held:
+                combo_since = None
+
+            lx = ly = ry = 0.0
+            dx = dy = 0
+            for pad_dev in self.controllers.values():
+                try:
+                    lx += pad_dev.get_axis(B.CONTROLLER_AXIS_LEFTX) / 32767.0
+                    ly += pad_dev.get_axis(B.CONTROLLER_AXIS_LEFTY) / 32767.0
+                    ry += pad_dev.get_axis(B.CONTROLLER_AXIS_RIGHTY) / 32767.0
+                    dx += pad_dev.get_button(B.CONTROLLER_BUTTON_DPAD_RIGHT) - \
+                        pad_dev.get_button(B.CONTROLLER_BUTTON_DPAD_LEFT)
+                    dy += pad_dev.get_button(B.CONTROLLER_BUTTON_DPAD_DOWN) - \
+                        pad_dev.get_button(B.CONTROLLER_BUTTON_DPAD_UP)
+                except pygame.error:
+                    pass
+            if mode == "pointer":
+                mag = math.hypot(lx, ly)
+                if mag > 0.18:
+                    speed = 22 * min(1.0, (mag - 0.18) / 0.82) ** 2 + 1
+                    pad.move(int(round(lx / mag * speed)), int(round(ly / mag * speed)))
+                if abs(ry) > 0.3 and now > wheel_at:
+                    pad.wheel(-1 if ry > 0 else 1)
+                    wheel_at = now + 0.07
+            else:
+                if abs(lx) > 0.6:
+                    dx = 1 if lx > 0 else -1
+                if abs(ly) > 0.6:
+                    dy = 1 if ly > 0 else -1
+            new_direction = (max(-1, min(1, dx)), max(-1, min(1, dy)))
+            if new_direction != direction:
+                direction = new_direction
+                repeat_at = 0
+                first = True
+            else:
+                first = False
+            if direction != (0, 0) and now >= repeat_at:
+                if direction[0]:
+                    pad.tap(padinput.KEY_RIGHT if direction[0] > 0 else padinput.KEY_LEFT)
+                if direction[1]:
+                    pad.tap(padinput.KEY_DOWN if direction[1] > 0 else padinput.KEY_UP)
+                repeat_at = now + (0.4 if first else 0.12)
+
+    # ---- main loop -------------------------------------------------------
+
+    def run(self):
+        B = pygame
+        clock = pygame.time.Clock()
+        self.open_controllers()
+        dirty = True
+        minute = None
+        while True:
+            now = time.time()
+            for event in pygame.event.get():
+                dirty = True
+                if event.type == B.QUIT:
+                    return
+                elif event.type in (B.CONTROLLERDEVICEADDED, B.JOYDEVICEADDED):
+                    self.open_controllers()
+                elif event.type == B.CONTROLLERDEVICEREMOVED:
+                    self.controllers = {}
+                    self.open_controllers()
+                elif event.type == B.CONTROLLERBUTTONDOWN:
+                    b = event.button
+                    if b == B.CONTROLLER_BUTTON_DPAD_LEFT:
+                        self.move(-1, 0)
+                    elif b == B.CONTROLLER_BUTTON_DPAD_RIGHT:
+                        self.move(1, 0)
+                    elif b == B.CONTROLLER_BUTTON_DPAD_UP:
+                        self.move(0, -1)
+                    elif b == B.CONTROLLER_BUTTON_DPAD_DOWN:
+                        self.move(0, 1)
+                    elif b == B.CONTROLLER_BUTTON_A:
+                        self.select()
+                    elif b == B.CONTROLLER_BUTTON_B:
+                        self.back()
+                elif event.type == B.KEYDOWN:
+                    if event.key == B.K_LEFT:
+                        self.move(-1, 0)
+                    elif event.key == B.K_RIGHT:
+                        self.move(1, 0)
+                    elif event.key == B.K_UP:
+                        self.move(0, -1)
+                    elif event.key == B.K_DOWN:
+                        self.move(0, 1)
+                    elif event.key in (B.K_RETURN, B.K_KP_ENTER, B.K_SPACE):
+                        self.select()
+                    elif event.key in (B.K_ESCAPE, B.K_BACKSPACE):
+                        self.back()
+            # Left stick moves too, with a repeat delay.
+            if now - self.last_axis_move > 0.22:
+                for pad_dev in self.controllers.values():
+                    try:
+                        lx = pad_dev.get_axis(B.CONTROLLER_AXIS_LEFTX) / 32767.0
+                        ly = pad_dev.get_axis(B.CONTROLLER_AXIS_LEFTY) / 32767.0
+                    except pygame.error:
+                        continue
+                    if abs(lx) > 0.6 or abs(ly) > 0.6:
+                        if abs(lx) > abs(ly):
+                            self.move(1 if lx > 0 else -1, 0)
+                        else:
+                            self.move(0, 1 if ly > 0 else -1)
+                        self.last_axis_move = now
+                        dirty = True
+                        break
+            if self.message and now > self.message[1]:
+                self.message = None
+                dirty = True
+            if self.quit_at and now >= self.quit_at:
+                return
+            if time.strftime("%M") != minute:
+                minute = time.strftime("%M")
+                dirty = True
+            if self.update_scroll():
+                dirty = True
+            if dirty:
+                self.draw()
+                dirty = False
+                clock.tick(60)
+            else:
+                clock.tick(20)
+
+
+def main():
+    pygame.display.init()
+    pygame.font.init()
+    pygame.joystick.init()
+    if sdl_controller is not None:
+        sdl_controller.init()
+    shot = os.environ.get("REFLUXOS_HOME_SCREENSHOT")
+    if shot:
+        screen = pygame.display.set_mode((W, H))
+    else:
+        screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+        pygame.mouse.set_visible(False)
+    pygame.display.set_caption("RefluxOS Home")
+    home = Home(screen)
+    if shot:
+        home.row = int(os.environ.get("REFLUXOS_HOME_ROW", "0"))
+        home.cols[home.row] = int(os.environ.get("REFLUXOS_HOME_COL", "1"))
+        if os.environ.get("REFLUXOS_HOME_DIALOG"):
+            home.dialog = ("Shut down?", "poweroff")
+        home.update_scroll()
+        home.draw()
+        pygame.image.save(home.canvas, shot)
+        return
+    for flag in (STAY_FLAG, LAUNCH_FLAG):
+        try:
+            os.remove(flag)
+        except OSError:
+            pass
+    with open(PID_FILE, "w") as f:
+        f.write(str(os.getpid()))
+    try:
+        home.run()
+    finally:
+        try:
+            os.remove(PID_FILE)
+        except OSError:
+            pass
+        pygame.quit()
+
+
+if __name__ == "__main__":
+    main()
