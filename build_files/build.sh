@@ -2,6 +2,10 @@
 # Turns the Bazzite base image into RefluxOS. Runs once, when GitHub builds the image.
 set -ouex pipefail
 
+# Everything this script changes gets one fixed date at the end (see the bottom),
+# so that files whose content did not change are not downloaded again on update.
+touch /tmp/.refluxos-build-start
+
 # Copy everything in system_files/ onto the system. This includes the boot logo.
 cp -avf "/ctx/system_files"/. /
 chmod 0755 /usr/libexec/refluxos/* /usr/bin/refluxos-power-button /usr/bin/refluxos-guide-button
@@ -30,11 +34,26 @@ systemctl --global enable refluxos-animations.service
 ### RefluxOS Home: the home screen shown in front of Steam
 
 # pygame draws the home screen. Use Fedora's package, or pip if it is missing.
-dnf5 install -y python3-pygame || {
+# The packages are unpacked by hand instead of installed: a real install rewrites
+# the 137 MB package database, which every update would then download again.
+unpack_pygame() {
+    local dir=/tmp/pygame-rpms
+    rm -rf "${dir}" && mkdir -p "${dir}"
+    dnf5 download --resolve --arch x86_64 --arch noarch --destdir "${dir}" python3-pygame || return 1
+    rm -f "${dir}"/gnu-free-*          # fonts Home does not use; they would rebuild font caches
+    ls -1 "${dir}"
+    local rpm
+    for rpm in "${dir}"/*.rpm; do
+        rpm2cpio "${rpm}" | (cd / && cpio -idmu --quiet) || return 1
+    done
+    ldconfig
+    rm -rf "${dir}"
+}
+python3 -B -c "import pygame" 2>/dev/null || unpack_pygame || dnf5 install -y python3-pygame || {
     dnf5 install -y python3-pip
     pip install --prefix=/usr pygame-ce
 }
-python3 -c "import pygame; from pygame._sdl2 import controller; print('pygame', pygame.version.ver)"
+python3 -B -c "import pygame; from pygame._sdl2 import controller; print('pygame', pygame.version.ver)"
 
 # The streaming tiles open StreamingServiceLauncher (an Electron build with
 # Widevine), the same app Bazzite's own "get-media-app" uses.
@@ -60,7 +79,7 @@ systemctl enable refluxos-update.path
 # Smaller updates: tell the tool that splits the image into download pieces
 # (chunkah) which files are RefluxOS's own and change often, so that a change
 # to them does not drag unrelated pieces along.
-python3 - <<'PY' || true
+python3 -B - <<'PY' || true
 import os
 def mark(path, component, interval):
     try:
@@ -94,3 +113,8 @@ DRACUT_NO_XATTR=1 /usr/bin/dracut \
     --add fido2 \
     -f "${INITRAMFS}"
 chmod 0600 "${INITRAMFS}"
+
+# Smaller updates, part two: leave no traces that differ from build to build.
+rm -f /var/lib/dnf/repos/*/countme
+find /usr /etc /opt -xdev -newer /tmp/.refluxos-build-start \
+    -exec touch --no-dereference --date=@1767225600 {} + || true
