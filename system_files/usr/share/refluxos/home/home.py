@@ -42,9 +42,9 @@ APPIMAGE = "/usr/share/refluxos/apps/StreamingServiceLauncher.AppImage"
 SERVICES = [
     {"name": "YouTube", "logo": "youtube", "color": [255, 48, 64], "app": "youtube", "mode": "keys"},
     {"name": "Netflix", "logo": "netflix", "color": [229, 9, 20], "app": "netflix", "mode": "pointer"},
-    {"name": "Prime Video", "color": [26, 152, 255], "app": "amazonPrimeVideo", "mode": "pointer"},
-    {"name": "Disney+", "color": [30, 200, 210], "app": "disneyPlus", "mode": "pointer"},
-    {"name": "Crave", "color": [0, 170, 240], "url": "https://www.crave.ca/", "mode": "pointer"},
+    {"name": "Prime Video", "logo": "amazon", "color": [26, 152, 255], "app": "amazonPrimeVideo", "mode": "pointer"},
+    {"name": "Disney+", "logo": "disneyplus", "color": [30, 200, 210], "app": "disneyPlus", "mode": "pointer"},
+    {"name": "Crave", "logo": "crave", "color": [0, 170, 240], "url": "https://www.crave.ca/", "mode": "pointer"},
     {"name": "Twitch", "logo": "twitch", "color": [145, 70, 255], "url": "https://www.twitch.tv/", "mode": "pointer"},
     {"name": "Spotify", "logo": "spotify", "color": [30, 215, 96], "app": "spotify", "mode": "pointer"},
 ]
