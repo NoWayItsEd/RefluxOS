@@ -73,9 +73,10 @@ def main():
     failures = 0
     next_try = 0
     launched_at = None
+    home_since = None
     splash = None
     while True:
-        time.sleep(0.5)
+        time.sleep(0.25)
         procs = processes()
         names = [name for _, name, _ in procs]
         in_gaming_mode = any(n.startswith("gamescope") for n in names)
@@ -87,10 +88,20 @@ def main():
         now = time.time()
         steam_seen = steam_seen or now
         if home_running():
+            home_since = home_since or now
+            next_try = 0         # it came up, so a later restart need not wait
             if launched_at and now - launched_at > 20:
                 failures = 0
                 launched_at = None
             continue
+        if home_since:
+            # Home just closed. Closing within a few seconds of starting,
+            # several times in a row, means it is crashing: stop restarting it.
+            if now - home_since < 4:
+                failures += 1
+            else:
+                failures = 0
+            home_since = None
         game_running = any(name == "reaper" and "SteamLaunch" in cmd for _, name, cmd in procs)
         if game_running:
             # A game was started, so come back to Home when it closes.
@@ -113,7 +124,8 @@ def main():
         if launched_at:
             if now < next_try:
                 continue         # still waiting for Home to appear
-            failures += 1        # Home never appeared, or closed within 20 s
+            if next_try:
+                failures += 1    # Home never appeared
             launched_at = None
         if failures >= 3 or now < next_try or now - steam_seen < SPLASH_AFTER:
             continue

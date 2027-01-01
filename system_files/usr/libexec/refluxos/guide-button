@@ -226,6 +226,7 @@ class Service:
         self.failed = {}
         self.menu = None
         self.menu_items = []
+        self.warm = None         # a menu process started ahead of time
         self.swallow_until = 0
         self.kill_later = None
         self.nav_axis = 0
@@ -266,6 +267,9 @@ class Service:
             pad.close()
         self.pads = {}
         self.close_menu()
+        if self.warm and self.warm.poll() is None:
+            self.warm.kill()
+        self.warm = None
         if self.home_fd is not None:
             self.leave_home_mode()
 
@@ -288,15 +292,29 @@ class Service:
             except OSError:
                 pass
             return
+        if self.warm is None or self.warm.poll() is not None:
+            self.warm_up(procs)
+        menu, self.warm = self.warm, None
+        if menu is None:
+            return
         try:
-            self.menu = subprocess.Popen(
-                ["/usr/bin/python3", "/usr/share/refluxos/home/guidemenu.py"]
-                + [label for label, _ in items],
+            menu.stdin.write("|".join(label for label, _ in items).encode() + b"\n")
+            menu.stdin.flush()
+        except OSError:
+            menu.kill()
+            return
+        self.menu = menu
+        self.menu_items = items
+
+    def warm_up(self, procs):
+        """Start the menu program now so a press only has to open its window."""
+        try:
+            self.warm = subprocess.Popen(
+                ["/usr/bin/python3", "/usr/share/refluxos/home/guidemenu.py"],
                 env=steam_env(procs), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL)
-            self.menu_items = items
         except OSError:
-            self.menu = None
+            self.warm = None
 
     def menu_send(self, char):
         if self.menu and self.menu.poll() is None:
@@ -460,8 +478,12 @@ class Service:
             now = time.time()
             if now - self.last_scan > 2:
                 self.last_scan = now
-                if self.wanted(processes()):
+                procs = processes()
+                if self.wanted(procs):
                     self.scan()
+                    if self.pads and (self.warm is None or self.warm.poll() is not None) \
+                            and any(name == "steam" for _, _, name, _ in procs):
+                        self.warm_up(procs)
                 elif self.pads:
                     self.release_all()
                 if self.kill_later and now > self.kill_later[0]:

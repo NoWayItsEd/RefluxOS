@@ -26,10 +26,18 @@ IDLE_SECONDS = 20
 
 
 def main():
-    items = sys.argv[1:] or ["Resume"]
+    shot = os.environ.get("REFLUXOS_HOME_SCREENSHOT")
     pygame.display.init()
     pygame.font.init()
-    shot = os.environ.get("REFLUXOS_HOME_SCREENSHOT")
+    items = sys.argv[1:]
+    if not items and not shot:
+        # Started ahead of time so the menu appears at once: everything slow is
+        # loaded, and the window opens when the item list arrives on stdin.
+        line = sys.stdin.buffer.readline().decode("utf-8", "ignore").strip()
+        if not line:
+            return
+        items = line.split("|")
+    items = items or ["Resume"]
     if shot:
         screen = pygame.display.set_mode((1920, 1080))
     else:
