@@ -2,6 +2,7 @@
 import os
 import re
 import subprocess
+import threading
 import time
 
 UPDATE_REQUEST = "/run/refluxos/update-request"
@@ -13,6 +14,18 @@ def run(args, timeout=4):
         return subprocess.run(args, capture_output=True, text=True, timeout=timeout).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
+
+
+def call(args, timeout=30):
+    """Run a command and say whether it worked."""
+    try:
+        return subprocess.run(args, capture_output=True, timeout=timeout).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def background(work):
+    threading.Thread(target=work, daemon=True).start()
 
 
 # ---- update ----------------------------------------------------------------
@@ -93,7 +106,7 @@ def list_outputs():
 
 class SettingsPanel:
     title = "Settings"
-    animated = False
+    animated = True
 
     def __init__(self, home):
         self.home = home
@@ -103,6 +116,13 @@ class SettingsPanel:
     def refresh(self):
         self.volume = get_volume()
         self.outputs, self.current = list_outputs()
+        self.wifi = self.bluetooth = "Open"
+
+        def work():
+            ssid = wifi_current()
+            self.wifi = ssid[:30] if ssid else ("Not connected" if wifi_enabled() else "Off")
+            self.bluetooth = "On" if bluetooth_powered() else "Off"
+        background(work)
 
     def rows(self):
         rows = []
@@ -111,7 +131,9 @@ class SettingsPanel:
         if self.outputs:
             label = dict(self.outputs).get(self.current, "Default")
             rows.append(("output", "Sound output", label[:34]))
-        rows.append(("steam", "Wi-Fi, Bluetooth and more", "Open Steam settings"))
+        rows.append(("wifi", "Wi-Fi", self.wifi))
+        rows.append(("bluetooth", "Bluetooth", self.bluetooth))
+        rows.append(("steam", "More settings", "Open Steam settings"))
         return rows
 
     def lines(self):
@@ -141,7 +163,418 @@ class SettingsPanel:
         kind = self.rows()[self.focus][0]
         if kind == "output":
             self.next_output()
+        elif kind == "wifi":
+            return WifiPanel(self.home)
+        elif kind == "bluetooth":
+            return BluetoothPanel(self.home)
         elif kind == "steam":
             self.home.open_steam("steam://open/settings")
             return False
         return True
+
+
+# ---- lists that can be longer than the screen ---------------------------------
+
+class ListPanel:
+    """A panel of rows with a window of at most VISIBLE rows on screen."""
+    VISIBLE = 7
+    animated = True
+    name = ""
+    hint = "A  Choose        B  Back"
+
+    def __init__(self, home):
+        self.home = home
+        self.index = 0
+        self.status = ""
+        self.status_until = 0
+
+    @property
+    def title(self):
+        if self.status and (not self.status_until or time.time() < self.status_until):
+            return "%s  ·  %s" % (self.name, self.status)
+        return self.name
+
+    def say(self, text, seconds=0):
+        self.status = text
+        self.status_until = time.time() + seconds if seconds else 0
+
+    def all_rows(self):
+        return []
+
+    def window(self):
+        rows = self.all_rows()
+        self.index = max(0, min(len(rows) - 1, self.index))
+        top = max(0, min(self.index - self.VISIBLE // 2, len(rows) - self.VISIBLE))
+        return rows, top
+
+    @property
+    def focus(self):
+        rows, top = self.window()
+        return self.index - top
+
+    def lines(self):
+        rows, top = self.window()
+        return rows[top:top + self.VISIBLE], self.hint
+
+    def move(self, dx, dy):
+        if dy:
+            self.index += dy
+            self.window()
+
+    def back(self):
+        return SettingsPanel(self.home)
+
+
+# ---- Wi-Fi ------------------------------------------------------------------
+
+def wifi_enabled():
+    return run(["nmcli", "radio", "wifi"]).strip() == "enabled"
+
+
+def wifi_networks(rescan="auto"):
+    """[(ssid, signal, secured, in_use)], strongest first, one entry per name."""
+    out = run(["nmcli", "-t", "-f", "IN-USE,SIGNAL,SECURITY,SSID", "dev", "wifi", "list",
+               "--rescan", rescan], timeout=15)
+    best = {}
+    for line in out.splitlines():
+        parts = re.split(r"(?<!\\):", line, maxsplit=3)
+        if len(parts) < 4 or not parts[3]:
+            continue
+        ssid = parts[3].replace("\\:", ":").replace("\\\\", "\\")
+        try:
+            signal = int(parts[1])
+        except ValueError:
+            signal = 0
+        secured = parts[2] not in ("", "--")
+        in_use = parts[0] == "*"
+        old = best.get(ssid)
+        if old is None or in_use or (signal > old[1] and not old[3]):
+            best[ssid] = (ssid, signal, secured, in_use or bool(old and old[3]))
+    return sorted(best.values(), key=lambda n: (not n[3], -n[1]))
+
+
+def wifi_current():
+    for ssid, _, _, in_use in wifi_networks("no"):
+        if in_use:
+            return ssid
+    return ""
+
+
+def wifi_known():
+    return set(run(["nmcli", "-t", "-f", "NAME", "con", "show"]).splitlines())
+
+
+class WifiPanel(ListPanel):
+    name = "Wi-Fi"
+
+    def __init__(self, home):
+        super().__init__(home)
+        self.enabled = True
+        self.networks = []
+        self.known = set()
+        self.failed = set()      # saved networks whose password was refused
+        self.loading = False
+        self.loaded_at = 0
+        self.busy = False
+        self.say("Searching…")
+        self.reload()
+
+    def reload(self):
+        if self.loading:
+            return
+        self.loading = True
+
+        def work():
+            try:
+                self.enabled = wifi_enabled()
+                self.networks = wifi_networks() if self.enabled else []
+                self.known = wifi_known()
+                if self.status == "Searching…":
+                    self.say("")
+            finally:
+                self.loaded_at = time.time()
+                self.loading = False
+        background(work)
+
+    def all_rows(self):
+        if not self.busy and time.time() - self.loaded_at > 8:
+            self.reload()
+        rows = [("power", "Wi-Fi", "On" if self.enabled else "Off")]
+        for ssid, signal, secured, in_use in self.networks:
+            if in_use:
+                value = "Connected"
+            else:
+                value = "%d%%%s" % (signal, "   Password" if secured and ssid not in self.known
+                                    else "")
+            rows.append(("net", ssid[:34], value, ssid, secured))
+        if self.enabled and not self.networks and not self.loading:
+            rows.append(("none", "No networks found", ""))
+        return rows
+
+    def select(self):
+        rows, _ = self.window()
+        row = rows[self.index]
+        if self.busy:
+            return True
+        if row[0] == "power":
+            turn = "off" if self.enabled else "on"
+            self.enabled = not self.enabled
+            self.networks = []
+
+            def work():
+                call(["nmcli", "radio", "wifi", turn])
+                time.sleep(2 if turn == "on" else 0)
+                self.reload()
+            background(work)
+        elif row[0] == "net":
+            ssid, secured = row[3], row[4]
+            if row[2] == "Connected":
+                return True
+            if secured and (ssid not in self.known or ssid in self.failed):
+                return KeyboardPanel(self.home, "Password for " + ssid[:24], self,
+                                     lambda text: self.connect(ssid, text))
+            self.connect(ssid, None)
+        return True
+
+    def connect(self, ssid, password):
+        self.busy = True
+        self.say("Connecting…")
+
+        def work():
+            try:
+                if password is None and ssid in self.known:
+                    ok = call(["nmcli", "-w", "25", "con", "up", "id", ssid], 35)
+                else:
+                    if ssid in self.known:
+                        call(["nmcli", "con", "delete", "id", ssid])
+                    args = ["nmcli", "-w", "25", "dev", "wifi", "connect", ssid]
+                    if password:
+                        args += ["password", password]
+                    ok = call(args, 35)
+                    if not ok:
+                        # Without the right to save for every user, save for this one.
+                        call(["nmcli", "con", "delete", "id", ssid])
+                        ok = call(args + ["private", "yes"], 35)
+                if ok:
+                    self.failed.discard(ssid)
+                    self.say("Connected", 6)
+                else:
+                    self.failed.add(ssid)
+                    self.say("Could not connect", 8)
+            finally:
+                self.busy = False
+                self.reload()
+        background(work)
+
+
+# ---- Bluetooth --------------------------------------------------------------
+
+def bluetooth_powered():
+    return "Powered: yes" in run(["bluetoothctl", "show"])
+
+
+def bluetooth_devices(kind=None):
+    """[(address, name)] of the devices BlueZ knows, or of one kind of them."""
+    args = ["bluetoothctl", "devices"] + ([kind] if kind else [])
+    found = []
+    for line in run(args).splitlines():
+        parts = line.split(" ", 2)
+        if len(parts) == 3 and parts[0] == "Device":
+            found.append((parts[1], parts[2].strip()))
+    return found
+
+
+class BluetoothPanel(ListPanel):
+    name = "Bluetooth"
+
+    def __init__(self, home):
+        super().__init__(home)
+        self.powered = True
+        self.paired = []
+        self.connected = set()
+        self.found = []
+        self.scan = None
+        self.scan_until = 0
+        self.loading = False
+        self.loaded_at = 0
+        self.busy = False
+        self.reload()
+
+    def reload(self):
+        if self.loading:
+            return
+        self.loading = True
+
+        def work():
+            try:
+                self.powered = bluetooth_powered()
+                self.paired = bluetooth_devices("Paired")
+                self.connected = {address for address, _ in bluetooth_devices("Connected")}
+                if self.scanning():
+                    paired = {address for address, _ in self.paired}
+                    # A device with no name shows its address with dashes: skip those.
+                    self.found = [(a, n) for a, n in bluetooth_devices()
+                                  if a not in paired and n.replace("-", ":") != a]
+            finally:
+                self.loaded_at = time.time()
+                self.loading = False
+        background(work)
+
+    def scanning(self):
+        if self.scan and (self.scan.poll() is not None or time.time() > self.scan_until):
+            self.stop_scan()
+        return self.scan is not None
+
+    def stop_scan(self):
+        if self.scan:
+            try:
+                self.scan.terminate()
+            except OSError:
+                pass
+            self.scan = None
+            if self.status.startswith("Searching"):
+                self.say("")
+
+    def all_rows(self):
+        if not self.busy and time.time() - self.loaded_at > (2 if self.scan else 5):
+            self.reload()
+        rows = [("power", "Bluetooth", "On" if self.powered else "Off")]
+        if not self.powered:
+            return rows
+        for address, name in self.paired:
+            rows.append(("dev", name[:34],
+                         "Connected" if address in self.connected else "Not connected", address))
+        for address, name in self.found if self.scan else []:
+            rows.append(("new", name[:34], "Pair", address))
+        rows.append(("scan", "Pair a new device", "Searching…" if self.scan else "Search"))
+        return rows
+
+    def select(self):
+        rows, _ = self.window()
+        row = rows[self.index]
+        if self.busy:
+            return True
+        if row[0] == "power":
+            turn = "off" if self.powered else "on"
+            self.powered = not self.powered
+            self.stop_scan()
+
+            def work():
+                if turn == "on":
+                    call(["rfkill", "unblock", "bluetooth"])
+                call(["bluetoothctl", "power", turn])
+                self.reload()
+            background(work)
+        elif row[0] == "scan" and not self.scan:
+            try:
+                self.scan = subprocess.Popen(["bluetoothctl", "--timeout", "60", "scan", "on"],
+                                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                             stderr=subprocess.DEVNULL)
+                self.scan_until = time.time() + 60
+                self.found = []
+                self.say("Searching. Put the device in pairing mode")
+            except OSError:
+                self.say("Bluetooth is not available", 8)
+        elif row[0] == "dev":
+            address = row[3]
+            verb = "disconnect" if address in self.connected else "connect"
+            self.work(verb.capitalize() + "ing…", [["bluetoothctl", verb, address]])
+        elif row[0] == "new":
+            address = row[3]
+            self.work("Pairing…", [["bluetoothctl", "pair", address],
+                                   ["bluetoothctl", "trust", address],
+                                   ["bluetoothctl", "connect", address]])
+        return True
+
+    def work(self, text, commands):
+        self.busy = True
+        self.say(text)
+
+        def work():
+            try:
+                ok = True
+                for command in commands:
+                    # Trusting a device is a bonus: only pairing and connecting decide.
+                    ok = (call(command, 40) or command[1] == "trust") and ok
+                    if not ok:
+                        break
+                self.say("Done" if ok else "That did not work", 8)
+            finally:
+                self.busy = False
+                self.reload()
+        background(work)
+
+    def back(self):
+        self.stop_scan()
+        return SettingsPanel(self.home)
+
+
+# ---- on-screen keyboard -----------------------------------------------------
+
+KEY_PAGES = {
+    "abc": ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"],
+    "ABC": ["1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"],
+    "#+=": ["!@#$%^&*()", "-_=+[]{}\\|", ";:'\",.<>/?", "`~"],
+}
+SPECIAL = ["Shift", "#+=", "Space", "Delete", "Done"]
+
+
+class KeyboardPanel:
+    """Types a line of text with the controller, then hands it to `done`."""
+    animated = False
+    keyboard = True
+    hint = "A  Type        B  Delete, or cancel when empty"
+
+    def __init__(self, home, title, parent, done):
+        self.home = home
+        self.title = title
+        self.parent = parent
+        self.done = done
+        self.text = ""
+        self.page = "abc"
+        self.row = 1
+        self.col = 0
+
+    def key_rows(self):
+        special = list(SPECIAL)
+        special[1] = "abc" if self.page == "#+=" else "#+="
+        return [list(row) for row in KEY_PAGES[self.page]] + [special]
+
+    def move(self, dx, dy):
+        rows = self.key_rows()
+        if dy:
+            old = len(rows[self.row])
+            self.row = (self.row + dy) % len(rows)
+            # Keep roughly the same place across rows of different lengths.
+            self.col = int(round(self.col * (len(rows[self.row]) - 1) / max(old - 1, 1)))
+        if dx:
+            self.col = (self.col + dx) % len(rows[self.row])
+        self.col = max(0, min(len(rows[self.row]) - 1, self.col))
+
+    def select(self):
+        rows = self.key_rows()
+        key = rows[self.row][min(self.col, len(rows[self.row]) - 1)]
+        if self.row < len(rows) - 1:
+            self.text += key
+            if self.page == "ABC":
+                self.page = "abc"
+        elif key == "Shift":
+            self.page = "ABC" if self.page == "abc" else "abc"
+        elif key in ("#+=", "abc"):
+            self.page = key
+            self.col = 1
+        elif key == "Space":
+            self.text += " "
+        elif key == "Delete":
+            self.text = self.text[:-1]
+        elif key == "Done":
+            if self.text:
+                self.done(self.text)
+            return self.parent
+        return True
+
+    def back(self):
+        if self.text:
+            self.text = self.text[:-1]
+            return self
+        return self.parent

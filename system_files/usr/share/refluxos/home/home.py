@@ -328,10 +328,43 @@ class Home:
         c.blit(ring, (nx - border, ny - border))
         c.blit(pygame.transform.smoothscale(tile.surface, (nw, nh)), (nx, ny))
 
+    def draw_keyboard(self):
+        panel = self.panel
+        rows = panel.key_rows()
+        box = pygame.Rect(0, 0, 1240, 330 + 92 * len(rows))
+        box.center = (W // 2, H // 2)
+        pygame.draw.rect(self.canvas, CARD, box, border_radius=28)
+        self.canvas.blit(self.f_label.render(panel.title, True, MUTED), (box.x + 56, box.y + 36))
+        field = pygame.Rect(box.x + 56, box.y + 96, box.w - 112, 84)
+        pygame.draw.rect(self.canvas, (12, 10, 22), field, border_radius=16)
+        shown = panel.text[-46:] + "|"
+        text = self.f_tile.render(shown, True, WHITE)
+        self.canvas.blit(text, (field.x + 24, field.centery - text.get_height() // 2))
+        y = field.bottom + 36
+        for r, keys in enumerate(rows):
+            last = r == len(rows) - 1
+            widths = [150, 150, 380, 180, 180] if last else [100] * len(keys)
+            x = box.centerx - (sum(widths) + 12 * (len(keys) - 1)) // 2
+            for c, key in enumerate(keys):
+                cell = pygame.Rect(x, y + r * 92, widths[c], 78)
+                if r == panel.row and c == panel.col:
+                    self.canvas.blit(round_corners(gradient(cell.size, PURPLE, PINK), 14), cell)
+                else:
+                    pygame.draw.rect(self.canvas, (44, 38, 70), cell, border_radius=14)
+                label = (self.f_label if last else self.f_tile).render(key, True, WHITE)
+                self.canvas.blit(label, (cell.centerx - label.get_width() // 2,
+                                         cell.centery - label.get_height() // 2))
+                x += widths[c] + 12
+        text = self.f_small.render(panel.hint, True, MUTED)
+        self.canvas.blit(text, (box.x + 56, box.bottom - 56))
+
     def draw_panel(self):
         shade = pygame.Surface((W, H), pygame.SRCALPHA)
         shade.fill((8, 6, 16, 225))
         self.canvas.blit(shade, (0, 0))
+        if getattr(self.panel, "keyboard", False):
+            self.draw_keyboard()
+            return
         lines, hint = self.panel.lines()
         box = pygame.Rect(0, 0, 1000, 240 + 84 * max(len(lines), 2))
         box.center = (W // 2, H // 2)
@@ -439,8 +472,11 @@ class Home:
 
     def select(self):
         if self.panel:
-            if not self.panel.select():
+            result = self.panel.select()
+            if result is False:
                 self.panel = None
+            elif result is not True and result is not None:
+                self.panel = result      # a panel that opens another one
             return
         if self.dialog:
             action = self.dialog[1]
@@ -482,7 +518,8 @@ class Home:
                 self.dialog = (tile.name + "?", tile.data["action"])
 
     def back(self):
-        self.panel = None
+        # A panel inside Settings goes back to where it came from.
+        self.panel = self.panel.back() if hasattr(self.panel, "back") else None
         self.dialog = None
 
     # ---- streaming apps --------------------------------------------------
@@ -773,6 +810,16 @@ def main():
         if os.environ.get("REFLUXOS_HOME_PANEL") == "settings":
             home.panel = panels.SettingsPanel(home)
             home.panel.volume, home.panel.outputs, home.panel.current = 60, [("a", "TV (HDMI)")], "a"
+        elif os.environ.get("REFLUXOS_HOME_PANEL") == "wifi":
+            home.panel = panels.WifiPanel(home)
+            home.panel.loaded_at = time.time() + 99
+            home.panel.say("")
+            home.panel.networks = [("Maison-5G", 88, True, True), ("Bell204", 61, True, False),
+                                   ("Cafe", 40, False, False)]
+            home.panel.index = 2
+        elif os.environ.get("REFLUXOS_HOME_PANEL") == "keyboard":
+            home.panel = panels.KeyboardPanel(home, "Password for Bell204", None, print)
+            home.panel.text = "hunter2"
         elif os.environ.get("REFLUXOS_HOME_PANEL") == "update":
             home.panel = panels.UpdatePanel()
         if os.environ.get("REFLUXOS_HOME_DIALOG"):
