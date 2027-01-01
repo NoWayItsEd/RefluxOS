@@ -224,12 +224,13 @@ class Home:
                 pass
         if tile.kind == "steam":
             surf.blit(gradient((w, h), PURPLE, PINK, vertical=True), (0, 0))
-            big = load_logo("Steam Library", "steam", (120, 120))
+            big = load_logo("Steam Library", "steam", (140, 140))
             if big:
-                surf.blit(big, ((w - big.get_width()) // 2, 70))
-            for i, line in enumerate(("Steam", "Library")):
-                text = self.f_tile.render(line, True, WHITE)
-                surf.blit(text, ((w - text.get_width()) // 2, 210 + i * 42))
+                surf.blit(big, ((w - big.get_width()) // 2, (h - big.get_height()) // 2))
+            else:
+                for i, line in enumerate(("Steam", "Library")):
+                    text = self.f_tile.render(line, True, WHITE)
+                    surf.blit(text, ((w - text.get_width()) // 2, 125 + i * 42))
         elif tile.kind == "game":
             surf.blit(gradient((w, h), (52, 40, 92), (30, 26, 48), vertical=True), (0, 0))
             lines = self.wrap(tile.name, self.f_label, w - 36)
@@ -241,11 +242,9 @@ class Home:
             color = tuple(tile.data["service"].get("color", PINK))[:3]
             surf.blit(gradient((w, h), lerp(CARD, color, 0.55), lerp(CARD, color, 0.12)), (0, 0))
             pygame.draw.rect(surf, color, (0, h - 8, w, 8))
-            logo = load_logo(tile.name, tile.data["service"].get("logo"), (w - 80, 84))
+            logo = load_logo(tile.name, tile.data["service"].get("logo"), (w - 100, 104))
             if logo:
-                surf.blit(logo, ((w - logo.get_width()) // 2, 30))
-                text = self.f_small.render(tile.name, True, WHITE)
-                surf.blit(text, ((w - text.get_width()) // 2, 128))
+                surf.blit(logo, ((w - logo.get_width()) // 2, (h - 8 - logo.get_height()) // 2))
             else:
                 text = self.f_title.render(tile.name, True, WHITE)
                 surf.blit(text, ((w - text.get_width()) // 2, (h - text.get_height()) // 2 - 4))
