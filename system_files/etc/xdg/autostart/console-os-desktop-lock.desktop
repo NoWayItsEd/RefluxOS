@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Console OS desktop lock
+Exec=/usr/libexec/console-os/desktop-lock
+NoDisplay=true
+X-KDE-autostart-phase=1

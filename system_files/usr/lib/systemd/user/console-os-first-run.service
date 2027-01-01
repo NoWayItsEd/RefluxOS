@@ -1,0 +1,9 @@
+[Unit]
+Description=Console OS: add streaming apps to the console menu
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/console-os/first-run
+
+[Install]
+WantedBy=default.target

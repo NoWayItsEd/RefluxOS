@@ -1,0 +1,27 @@
+#!/usr/bin/bash
+# Keeps the desktop for the owner. Runs whenever the desktop starts.
+# Without the owner's password, the PC goes back to the console menu.
+#
+# To turn this off for good:  sudo touch /etc/console-os/desktop-unlocked
+
+[[ -f /etc/console-os/desktop-unlocked ]] && exit 0
+command -v kdialog >/dev/null || exit 0
+sleep 3
+
+for attempt in 1 2 3; do
+    started=$SECONDS
+    password=$(timeout 45 kdialog --title "Console OS" --password \
+        "Enter the owner password to use the desktop. Otherwise the console menu comes back in 45 seconds.")
+    status=$?
+    if (( status != 0 )); then
+        # If the question couldn't even be shown, don't lock anyone out.
+        (( status != 124 && SECONDS - started < 2 )) && exit 0
+        break
+    fi
+    if printf '%s\n' "$password" | sudo -S -k -v -p '' 2>/dev/null; then
+        sudo -k
+        exit 0
+    fi
+done
+
+exec /usr/bin/return-to-gamemode
