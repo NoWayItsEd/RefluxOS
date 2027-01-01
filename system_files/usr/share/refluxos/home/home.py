@@ -37,6 +37,10 @@ PID_FILE = os.path.join(RUNTIME, "refluxos-home.pid")
 STAY_FLAG = os.path.join(RUNTIME, "refluxos-stay-in-steam")
 LAUNCH_FLAG = os.path.join(RUNTIME, "refluxos-launching")
 APP_FLAG = os.path.join(RUNTIME, "refluxos-home.app")   # exists while a streaming app is open
+REQUEST_FILE = os.path.join(RUNTIME, "refluxos-app.request")   # streaming app to open
+INPUT_FIFO = os.path.join(RUNTIME, "refluxos-home.input")       # controller input from the filter
+GUIDE_FLAG = os.path.expanduser("~/.config/refluxos/guide-button")
+LEGACY_FLAG = os.path.join(RUNTIME, "refluxos-home.legacy")   # session asked for the old full-screen Home
 APPIMAGE = "/usr/share/refluxos/apps/StreamingServiceLauncher.AppImage"
 
 SERVICES = [
@@ -141,6 +145,8 @@ class Home:
         self.message = None     # (text, until)
         self.quit_at = None
         self.last_axis_move = 0
+        self.overlay = False     # drawn on top of Steam, input comes through INPUT_FIFO
+        self.fifo = None
         self.leave_app = False   # set by SIGUSR1 (Back to Home in the Xbox-button menu)
         signal.signal(signal.SIGUSR1, lambda *_: setattr(self, "leave_app", True))
         self.build_rows()
@@ -340,6 +346,22 @@ class Home:
                 except pygame.error:
                     pass
 
+    def open_fifo(self):
+        try:
+            if not os.path.exists(INPUT_FIFO):
+                os.mkfifo(INPUT_FIFO, 0o600)
+            self.fifo = os.open(INPUT_FIFO, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError as err:
+            print("refluxos-home: no input pipe (%s)" % err, flush=True)
+
+    def read_fifo(self):
+        if self.fifo is None:
+            return ""
+        try:
+            return os.read(self.fifo, 256).decode("ascii", "ignore")
+        except (BlockingIOError, OSError):
+            return ""
+
     def move(self, dx, dy):
         if self.dialog:
             return
@@ -390,6 +412,16 @@ class Home:
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.message = ("Starting " + tile.name[:24], time.time() + 30)
             self.quit_at = time.time() + 5
+        elif tile.kind == "service" and self.overlay:
+            # An overlay cannot hold a streaming window, so ask Steam to start
+            # the RefluxOS TV entry, which opens the app named in the request.
+            with open(REQUEST_FILE, "w") as f:
+                json.dump(tile.data["service"], f)
+            open(LAUNCH_FLAG, "w").close()
+            subprocess.Popen(["steam", "steam://rungameid/%d" % steamdata.HOME_GAMEID],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.message = ("Opening " + tile.name, time.time() + 30)
+            self.quit_at = time.time() + 4
         elif tile.kind == "service":
             self.run_service(tile.data["service"])
         elif tile.kind == "power":
@@ -584,6 +616,14 @@ class Home:
                         self.select()
                     elif event.key in (B.K_ESCAPE, B.K_BACKSPACE):
                         self.back()
+            for char in self.read_fifo():
+                dirty = True
+                if char in "udlr":
+                    self.move({"l": -1, "r": 1}.get(char, 0), {"u": -1, "d": 1}.get(char, 0))
+                elif char == "a":
+                    self.select()
+                elif char == "b":
+                    self.back()
             # Left stick moves too, with a repeat delay.
             if now - self.last_axis_move > 0.22:
                 for pad_dev in self.controllers.values():
@@ -620,15 +660,53 @@ class Home:
                 clock.tick(20)
 
 
+def read_request():
+    try:
+        with open(REQUEST_FILE, encoding="utf-8") as f:
+            service = json.load(f)
+        os.remove(REQUEST_FILE)
+        return service if isinstance(service, dict) and service.get("name") else None
+    except (OSError, ValueError):
+        return None
+
+
+def overlay_mode_expected():
+    """True when the overlay Home is in charge, so this entry should not draw one."""
+    try:
+        if time.time() - os.path.getmtime(LEGACY_FLAG) < 60:
+            return False     # the session just asked for the old full-screen Home
+    except OSError:
+        pass
+    return os.path.exists(GUIDE_FLAG)
+
+
 def main():
+    shot = os.environ.get("REFLUXOS_HOME_SCREENSHOT")
+    overlay = "--overlay" in sys.argv
+    request = None
+    if not overlay and not shot:
+        # Started by Steam as the RefluxOS TV entry.
+        request = read_request()
+        if request is None and overlay_mode_expected():
+            # Picked from Steam's library: hand over to the overlay Home.
+            try:
+                os.remove(STAY_FLAG)
+            except OSError:
+                pass
+            return
     pygame.display.init()
     pygame.font.init()
     pygame.joystick.init()
     if sdl_controller is not None:
         sdl_controller.init()
-    shot = os.environ.get("REFLUXOS_HOME_SCREENSHOT")
     if shot:
         screen = pygame.display.set_mode((W, H))
+    elif overlay:
+        import splash
+        screen = pygame.display.set_mode((0, 0), pygame.NOFRAME)
+        pygame.mouse.set_visible(False)
+        if not splash.mark_as_overlay(pygame.display.get_wm_info()["window"]):
+            return
     else:
         screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
         pygame.mouse.set_visible(False)
@@ -643,7 +721,8 @@ def main():
         home.draw()
         pygame.image.save(home.canvas, shot)
         return
-    for flag in (STAY_FLAG, LAUNCH_FLAG, APP_FLAG):
+    flags = (APP_FLAG,) if request else (STAY_FLAG, LAUNCH_FLAG, APP_FLAG)
+    for flag in flags:
         try:
             os.remove(flag)
         except OSError:
@@ -651,10 +730,20 @@ def main():
     with open(PID_FILE, "w") as f:
         f.write(str(os.getpid()))
     try:
-        home.run()
+        if request:
+            home.open_controllers()
+            home.run_service(request)
+        else:
+            if overlay:
+                home.overlay = True
+                home.open_fifo()
+            home.run()
     finally:
         try:
-            os.remove(PID_FILE)
+            with open(PID_FILE) as f:
+                mine = f.read().strip() == str(os.getpid())
+            if mine:
+                os.remove(PID_FILE)
         except OSError:
             pass
         pygame.quit()

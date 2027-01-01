@@ -7,8 +7,11 @@ import zlib
 
 STEAM_ROOT = os.path.expanduser("~/.local/share/Steam")
 HOME_EXE = '"/usr/bin/refluxos-home"'
-HOME_NAME = "RefluxOS Home"
-HOME_APPID = (zlib.crc32((HOME_EXE + HOME_NAME).encode()) | 0x80000000) & 0xFFFFFFFF
+# What Steam (and friends) see while this entry runs. In overlay mode it only
+# runs while a streaming app is open, so it is named for that.
+HOME_NAME = "RefluxOS TV"
+# The id was first made from the entry's original name and must not change.
+HOME_APPID = (zlib.crc32((HOME_EXE + "RefluxOS Home").encode()) | 0x80000000) & 0xFFFFFFFF
 HOME_GAMEID = (HOME_APPID << 32) | 0x02000000
 
 # Things Steam installs that are not games.
@@ -185,20 +188,33 @@ def shortcut_present(user_dir):
 
 
 def add_home_shortcut(user_dir):
-    """Add RefluxOS Home to one Steam user's shortcuts. True if the file changed."""
+    """Add the RefluxOS entry to one Steam user's shortcuts, or fix its name.
+
+    True if the file changed.
+    """
     config = os.path.join(user_dir, "config")
     path = os.path.join(config, "shortcuts.vdf")
     shortcuts = []
+    found = changed = False
     if os.path.isfile(path) and os.path.getsize(path) > 0:
         with open(path, "rb") as f:
             data = f.read()
-        if HOME_EXE.encode() in data:
-            return False
         root, _ = _parse_map(data, 0)
         for key, value in root:
             if key.lower() == "shortcuts" and isinstance(value, list):
                 shortcuts = [v for _, v in value]
-    shortcuts.append(home_entry())
+    for entry in shortcuts:
+        fields = {k.lower(): i for i, (k, _) in enumerate(entry)}
+        if "exe" in fields and str(entry[fields["exe"]][1]).strip('"') == HOME_EXE.strip('"'):
+            found = True
+            if "appname" in fields and entry[fields["appname"]][1] != HOME_NAME:
+                entry[fields["appname"]] = (entry[fields["appname"]][0], HOME_NAME)
+                changed = True
+    if not found:
+        shortcuts.append(home_entry())
+        changed = True
+    if not changed:
+        return False
     body = _dump_map([("shortcuts", [(str(i), s) for i, s in enumerate(shortcuts)])])
     os.makedirs(config, exist_ok=True)
     tmp = path + ".refluxos-tmp"

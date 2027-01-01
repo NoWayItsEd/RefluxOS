@@ -31,11 +31,12 @@ RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
 HOME_PID = os.path.join(RUNTIME, "refluxos-home.pid")
 HOME_APP = os.path.join(RUNTIME, "refluxos-home.app")
 STAY_FLAG = os.path.join(RUNTIME, "refluxos-stay-in-steam")
+INPUT_FIFO = os.path.join(RUNTIME, "refluxos-home.input")
 ME = os.getuid()
 
 EV_SYN, EV_KEY, EV_ABS, EV_FF = 0, 1, 3, 0x15
 BTN_SOUTH, BTN_EAST, BTN_MODE = 0x130, 0x131, 0x13C
-ABS_X, ABS_Y, ABS_HAT0Y = 0, 1, 0x11
+ABS_X, ABS_Y, ABS_HAT0X, ABS_HAT0Y = 0, 1, 0x10, 0x11
 KEY_MAX, ABS_MAX = 0x2FF, 0x3F
 EVENT = struct.Struct("llHHi")
 HOLD_SECONDS = 0.6
@@ -229,6 +230,12 @@ class Service:
         self.kill_later = None
         self.nav_axis = 0
         self.last_scan = 0
+        # "Home mode": RefluxOS Home is drawn over Steam and listens on a pipe.
+        # Input then goes to Home only, and Steam's copy of the pad stays still.
+        self.home_fd = None
+        self.home_check = 0
+        self.nav = {}            # (pad path, axis) -> direction, for sticks and d-pad
+        self.nav_repeat = None   # (char, next time)
 
     # ---- devices ---------------------------------------------------------
 
@@ -259,6 +266,8 @@ class Service:
             pad.close()
         self.pads = {}
         self.close_menu()
+        if self.home_fd is not None:
+            self.leave_home_mode()
 
     # ---- menu ------------------------------------------------------------
 
@@ -338,6 +347,65 @@ class Service:
         elif action == "sleep":
             subprocess.Popen(["systemctl", "suspend"])
 
+    # ---- home mode ---------------------------------------------------------
+
+    def home_send(self, char):
+        if self.home_fd is None:
+            return
+        try:
+            os.write(self.home_fd, char.encode())
+        except BlockingIOError:
+            pass
+        except OSError:
+            self.leave_home_mode()
+
+    def leave_home_mode(self):
+        if self.home_fd is not None:
+            try:
+                os.close(self.home_fd)
+            except OSError:
+                pass
+        self.home_fd = None
+        self.nav = {}
+        self.nav_repeat = None
+        self.swallow_until = time.time() + 0.3
+        for pad in self.pads.values():
+            pad.resync()
+
+    def check_home_mode(self):
+        """Twice a second: is Home listening? Also notices when it has gone."""
+        if self.home_fd is None:
+            try:
+                self.home_fd = os.open(INPUT_FIFO, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError:
+                return
+            self.close_menu()
+        else:
+            self.home_send("\n")
+
+    def home_event(self, pad, kind, code, value):
+        if kind == EV_KEY and value == 1:
+            if code == BTN_SOUTH:
+                self.home_send("a")
+            elif code == BTN_EAST:
+                self.home_send("b")
+            return
+        if kind != EV_ABS or code not in (ABS_X, ABS_Y, ABS_HAT0X, ABS_HAT0Y):
+            return
+        _, low, high, _, _, _ = pad.absinfo.get(code, (0, -1, 1, 0, 0, 0))
+        pos = (value - low) / float(high - low or 1) * 2 - 1
+        direction = 1 if pos > 0.6 else -1 if pos < -0.6 else 0
+        key = (pad.path, code)
+        if self.nav.get(key, 0) == direction:
+            return
+        self.nav[key] = direction
+        self.nav_repeat = None
+        if direction:
+            horizontal = code in (ABS_X, ABS_HAT0X)
+            char = ("r" if direction > 0 else "l") if horizontal else ("d" if direction > 0 else "u")
+            self.home_send(char)
+            self.nav_repeat = (char, time.time() + 0.4)
+
     # ---- events ----------------------------------------------------------
 
     def handle(self, pad, kind, code, value, raw):
@@ -353,12 +421,15 @@ class Service:
                 elif pad.guide_down_at is not None:
                     if self.menu:
                         self.menu_send("b")
-                    else:
+                    elif self.home_fd is None:     # already on Home: nothing to do
                         self.open_menu(processes())
                 pad.guide_down_at = None
                 pad.guide_passed = False
             return
         if kind == EV_FF:
+            return
+        if self.home_fd is not None and not self.menu:
+            self.home_event(pad, kind, code, value)
             return
         if self.menu:
             if kind == EV_KEY and value == 1:
@@ -402,9 +473,16 @@ class Service:
                     self.kill_later = None
             if self.menu and self.menu.poll() is not None:
                 self.finish_menu()
+            if self.pads and now - self.home_check > 0.5:
+                self.home_check = now
+                self.check_home_mode()
+            if self.nav_repeat and self.home_fd is not None and now >= self.nav_repeat[1]:
+                self.home_send(self.nav_repeat[0])
+                self.nav_repeat = (self.nav_repeat[0], now + 0.14) if self.nav_repeat else None
             # Holding the Xbox button passes it on to Steam.
             for pad in self.pads.values():
                 if (pad.guide_down_at and not pad.guide_passed and not self.menu
+                        and self.home_fd is None
                         and now - pad.guide_down_at > HOLD_SECONDS):
                     pad.guide_passed = True
                     pad.emit(EV_KEY, BTN_MODE, 1)
@@ -414,7 +492,7 @@ class Service:
                 time.sleep(0.5)
                 continue
             try:
-                ready, _, _ = select.select(list(fds), [], [], 0.1)
+                ready, _, _ = select.select(list(fds), [], [], 0.05)
             except (OSError, ValueError):
                 ready = []
             for fd in ready:

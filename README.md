@@ -81,3 +81,9 @@ instead of Steam's menu. Holding the button still opens Steam's menu.
 `refluxos-guide-button off` puts it back. It works by holding the real
 controller exclusively and giving Steam a copy without the Xbox button, so
 rumble is not passed through while it is on.
+
+While the Xbox button menu is on, RefluxOS Home also changes how it runs: it is
+drawn as an overlay on top of Steam and gets the controller through the same
+filter, so Steam no longer shows a "playing" status on the home screen.
+Streaming apps still run through a Steam entry, now named "RefluxOS TV". With
+the filter off, Home runs the old way as a Steam app.
