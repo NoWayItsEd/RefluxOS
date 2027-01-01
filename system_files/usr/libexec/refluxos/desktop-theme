@@ -1,8 +1,9 @@
 #!/bin/bash
 # Gives the KDE desktop the RefluxOS look: wallpaper, dark theme with the
-# pink accent, lock screen picture and the RefluxOS logo on the start menu.
+# pink accent, lock screen picture, and a RefluxOS dock with a full-screen
+# app grid instead of the Bazzite taskbar and start menu.
 # Runs once per version for each user, so later personal changes are kept.
-VERSION=1
+VERSION=2
 MARK="${XDG_CONFIG_HOME:-$HOME/.config}/refluxos/desktop-theme-v${VERSION}"
 [[ -e "$MARK" ]] && exit 0
 
@@ -20,7 +21,7 @@ if [[ -n "$QDBUS" ]]; then
         "$QDBUS" org.kde.plasmashell /PlasmaShell >/dev/null 2>&1 && break
         sleep 1
     done
-    sleep 3
+    sleep 1
 fi
 
 command -v plasma-apply-colorscheme >/dev/null 2>&1 && {
@@ -37,18 +38,38 @@ if command -v kwriteconfig6 >/dev/null 2>&1; then
         --group org.kde.image --group General --key PreviewImage "file://${WALLPAPER}"
 fi
 
+# Replace the Bazzite taskbar with the RefluxOS dock: a floating, centered bar
+# whose logo button opens a full-screen app grid. The old panels are only
+# removed once the new one exists, so the desktop is never left without one.
 if [[ -n "$QDBUS" ]]; then
     "$QDBUS" org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "
-        var launchers = ['org.kde.plasma.kickoff', 'org.kde.plasma.kicker', 'org.kde.plasma.kickerdash'];
-        var all = panels();
-        for (var i = 0; i < all.length; i++) {
-            var widgets = all[i].widgets();
-            for (var j = 0; j < widgets.length; j++) {
-                if (launchers.indexOf(widgets[j].type) !== -1) {
-                    widgets[j].currentConfigGroup = ['General'];
-                    widgets[j].writeConfig('icon', '${LOGO}');
-                    widgets[j].reloadConfig();
-                }
+        var old = panels();
+        var dock = null;
+        try {
+            dock = new Panel;
+            dock.location = 'bottom';
+            dock.height = 56;
+            dock.alignment = 'center';
+            dock.lengthMode = 'fit';
+            dock.floating = true;
+            dock.hiding = 'none';
+            var menu = dock.addWidget('org.kde.plasma.kickerdash');
+            menu.currentConfigGroup = ['General'];
+            menu.writeConfig('icon', '${LOGO}');
+            menu.writeConfig('useCustomButtonImage', true);
+            menu.writeConfig('customButtonImage', '${LOGO}');
+            menu.reloadConfig();
+            dock.addWidget('org.kde.plasma.icontasks');
+            dock.addWidget('org.kde.plasma.marginsseparator');
+            dock.addWidget('org.kde.plasma.systemtray');
+            dock.addWidget('org.kde.plasma.digitalclock');
+        } catch (err) {
+            print('RefluxOS dock failed: ' + err);
+            dock = null;
+        }
+        if (dock) {
+            for (var i = 0; i < old.length; i++) {
+                old[i].remove();
             }
         }
     "
