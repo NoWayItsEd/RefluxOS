@@ -36,17 +36,43 @@ def library_folders():
     return folders
 
 
+ART_CACHE = os.path.expanduser("~/.cache/refluxos/art")
+ART_URLS = ("https://shared.steamstatic.com/store_item_assets/steam/apps/%s/library_600x900.jpg",
+            "https://cdn.cloudflare.steamstatic.com/steam/apps/%s/library_600x900.jpg",
+            "https://shared.steamstatic.com/store_item_assets/steam/apps/%s/header.jpg")
+
+
 def find_art(appid):
+    """A cover for the game from Steam's own cache, or one downloaded earlier."""
     cache = os.path.join(STEAM_ROOT, "appcache", "librarycache")
-    candidates = [os.path.join(cache, "%s_library_600x900.jpg" % appid),
-                  os.path.join(cache, appid, "library_600x900.jpg")]
-    candidates += sorted(glob.glob(os.path.join(cache, appid, "**", "library_600x900*.jpg"),
-                                   recursive=True))
-    candidates += sorted(glob.glob(os.path.join(cache, appid, "**", "library_capsule*.jpg"),
-                                   recursive=True))
+    candidates = [os.path.join(ART_CACHE, appid + ".jpg"),
+                  os.path.join(cache, "%s_library_600x900.jpg" % appid)]
+    files = sorted(glob.glob(os.path.join(cache, appid, "**", "*"), recursive=True))
+    files = [f for f in files if f.lower().endswith((".jpg", ".jpeg", ".png"))]
+    for wanted in ("library_600x900", "library_capsule", "capsule", "header"):
+        candidates += [f for f in files if wanted in os.path.basename(f).lower()]
     for path in candidates:
-        if os.path.isfile(path):
+        if os.path.isfile(path) and os.path.getsize(path) > 2000:
             return path
+    return None
+
+
+def download_art(appid):
+    """Fetch a cover from Steam's servers when the local cache has none."""
+    import urllib.request
+    target = os.path.join(ART_CACHE, appid + ".jpg")
+    for url in ART_URLS:
+        try:
+            with urllib.request.urlopen(url % appid, timeout=8) as response:
+                data = response.read()
+            if len(data) > 2000:
+                os.makedirs(ART_CACHE, exist_ok=True)
+                with open(target + ".tmp", "wb") as f:
+                    f.write(data)
+                os.replace(target + ".tmp", target)
+                return target
+        except Exception:
+            continue
     return None
 
 

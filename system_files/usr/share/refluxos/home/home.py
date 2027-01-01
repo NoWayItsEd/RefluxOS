@@ -6,6 +6,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
@@ -39,13 +40,13 @@ APP_FLAG = os.path.join(RUNTIME, "refluxos-home.app")   # exists while a streami
 APPIMAGE = "/usr/share/refluxos/apps/StreamingServiceLauncher.AppImage"
 
 SERVICES = [
-    {"name": "YouTube", "color": [255, 48, 64], "app": "youtube", "mode": "keys"},
-    {"name": "Netflix", "color": [229, 9, 20], "app": "netflix", "mode": "pointer"},
+    {"name": "YouTube", "logo": "youtube", "color": [255, 48, 64], "app": "youtube", "mode": "keys"},
+    {"name": "Netflix", "logo": "netflix", "color": [229, 9, 20], "app": "netflix", "mode": "pointer"},
     {"name": "Prime Video", "color": [26, 152, 255], "app": "amazonPrimeVideo", "mode": "pointer"},
     {"name": "Disney+", "color": [30, 200, 210], "app": "disneyPlus", "mode": "pointer"},
     {"name": "Crave", "color": [0, 170, 240], "url": "https://www.crave.ca/", "mode": "pointer"},
-    {"name": "Twitch", "color": [145, 70, 255], "url": "https://www.twitch.tv/", "mode": "pointer"},
-    {"name": "Spotify", "color": [30, 215, 96], "app": "spotify", "mode": "pointer"},
+    {"name": "Twitch", "logo": "twitch", "color": [145, 70, 255], "url": "https://www.twitch.tv/", "mode": "pointer"},
+    {"name": "Spotify", "logo": "spotify", "color": [30, 215, 96], "app": "spotify", "mode": "pointer"},
 ]
 
 
@@ -84,6 +85,23 @@ def gradient(size, left, right, vertical=False):
     strip.set_at((0, 0), left)
     strip.set_at((1, 0) if not vertical else (0, 1), right)
     return pygame.transform.smoothscale(strip, (w, h))
+
+
+def load_logo(name, builtin, size):
+    """A tile picture: the user's own from ~/.config/refluxos/logos, or a built-in icon."""
+    paths = [os.path.expanduser("~/.config/refluxos/logos/%s.png" % name)]
+    if builtin:
+        paths.append(os.path.join(HERE, "logos", builtin + ".png"))
+    for path in paths:
+        if os.path.isfile(path):
+            try:
+                image = pygame.image.load(path).convert_alpha()
+                w, h = image.get_size()
+                scale = min(size[0] / w, size[1] / h)
+                return pygame.transform.smoothscale(image, (max(1, int(w * scale)), max(1, int(h * scale))))
+            except pygame.error:
+                pass
+    return None
 
 
 class Tile:
@@ -126,6 +144,8 @@ class Home:
         self.leave_app = False   # set by SIGUSR1 (Back to Home in the Xbox-button menu)
         signal.signal(signal.SIGUSR1, lambda *_: setattr(self, "leave_app", True))
         self.build_rows()
+        self.art_ready = []
+        threading.Thread(target=self.fetch_missing_art, daemon=True).start()
 
     # ---- content ---------------------------------------------------------
 
@@ -147,6 +167,23 @@ class Home:
         for _, _, tiles in self.rows:
             for tile in tiles:
                 tile.surface = self.render_tile(tile)
+
+    def fetch_missing_art(self):
+        """Download covers Steam has not cached yet; the main loop swaps them in."""
+        for tile in self.rows[0][2]:
+            if tile.kind == "game" and not tile.data.get("art"):
+                path = steamdata.download_art(tile.data["appid"])
+                if path:
+                    self.art_ready.append((tile, path))
+
+    def apply_new_art(self):
+        changed = False
+        while self.art_ready:
+            tile, path = self.art_ready.pop()
+            tile.data["art"] = path
+            tile.surface = self.render_tile(tile)
+            changed = True
+        return changed
 
     def make_background(self):
         bg = pygame.Surface((W, H))
@@ -178,15 +215,18 @@ class Home:
         if tile.kind == "game" and tile.data.get("art"):
             try:
                 art = pygame.image.load(tile.data["art"]).convert()
-                surf.blit(pygame.transform.smoothscale(art, (w, h)), (0, 0))
+                aw, ah = art.get_size()
+                scale = max(w / aw, h / ah)
+                art = pygame.transform.smoothscale(art, (int(aw * scale) + 1, int(ah * scale) + 1))
+                surf.blit(art, ((w - art.get_width()) // 2, (h - art.get_height()) // 2))
                 return round_corners(surf, 18)
             except pygame.error:
                 pass
         if tile.kind == "steam":
             surf.blit(gradient((w, h), PURPLE, PINK, vertical=True), (0, 0))
-            if self.logo:
-                big = pygame.transform.smoothscale(self.logo, (120, 120))
-                surf.blit(big, ((w - 120) // 2, 70))
+            big = load_logo("Steam Library", "steam", (120, 120))
+            if big:
+                surf.blit(big, ((w - big.get_width()) // 2, 70))
             for i, line in enumerate(("Steam", "Library")):
                 text = self.f_tile.render(line, True, WHITE)
                 surf.blit(text, ((w - text.get_width()) // 2, 210 + i * 42))
@@ -201,8 +241,14 @@ class Home:
             color = tuple(tile.data["service"].get("color", PINK))[:3]
             surf.blit(gradient((w, h), lerp(CARD, color, 0.55), lerp(CARD, color, 0.12)), (0, 0))
             pygame.draw.rect(surf, color, (0, h - 8, w, 8))
-            text = self.f_title.render(tile.name, True, WHITE)
-            surf.blit(text, ((w - text.get_width()) // 2, (h - text.get_height()) // 2 - 4))
+            logo = load_logo(tile.name, tile.data["service"].get("logo"), (w - 80, 84))
+            if logo:
+                surf.blit(logo, ((w - logo.get_width()) // 2, 30))
+                text = self.f_small.render(tile.name, True, WHITE)
+                surf.blit(text, ((w - text.get_width()) // 2, 128))
+            else:
+                text = self.f_title.render(tile.name, True, WHITE)
+                surf.blit(text, ((w - text.get_width()) // 2, (h - text.get_height()) // 2 - 4))
         else:
             surf.fill(CARD)
             text = self.f_tile.render(tile.name, True, WHITE)
@@ -564,6 +610,8 @@ class Home:
                 minute = time.strftime("%M")
                 dirty = True
             if self.update_scroll():
+                dirty = True
+            if self.apply_new_art():
                 dirty = True
             if dirty:
                 self.draw()
