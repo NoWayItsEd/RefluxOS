@@ -2,6 +2,7 @@
 """RefluxOS Home: the console home screen shown in front of Steam."""
 import json
 import math
+import glob
 import os
 import signal
 import subprocess
@@ -145,6 +146,7 @@ class Home:
         self.dialog = None      # (title, action)
         self.panel = None       # an open Update or Settings panel
         self.panel_tick = 0
+        self.status = None      # (read at, network and battery state)
         self.message = None     # (text, until)
         self.quit_at = None
         self.last_axis_move = 0
@@ -279,6 +281,7 @@ class Home:
         c.blit(self.f_big.render("OS", True, PINK), (x + name.get_width(), 46))
         clock = self.f_title.render(time.strftime("%-I:%M %p"), True, WHITE)
         c.blit(clock, (W - 90 - clock.get_width(), 56))
+        self.draw_status(W - 90 - clock.get_width() - 40, 56 + clock.get_height() // 2)
 
         for r, (label, y, tiles) in enumerate(self.rows):
             active = r == self.row
@@ -312,6 +315,79 @@ class Home:
         else:
             pygame.transform.smoothscale(c, self.screen.get_size(), self.screen)
         pygame.display.flip()
+
+    def read_status(self):
+        """Network and controller battery, read again at most every 20 seconds."""
+        now = time.time()
+        if self.status and now - self.status[0] < 20:
+            return self.status[1]
+        if os.environ.get("REFLUXOS_HOME_FAKE"):
+            status = {"net": ("wifi", 72), "batteries": [85, 20]}
+        else:
+            status = {"net": None, "batteries": []}
+            try:
+                with open("/proc/net/wireless") as f:
+                    for line in f.read().splitlines()[2:]:
+                        quality = float(line.split()[2].rstrip("."))
+                        status["net"] = ("wifi", int(min(100, quality / 70 * 100)))
+            except (OSError, ValueError, IndexError):
+                pass
+            if not status["net"]:
+                for state in glob.glob("/sys/class/net/e*/operstate"):
+                    try:
+                        with open(state) as f:
+                            if f.read().strip() == "up":
+                                status["net"] = ("wired", 100)
+                    except OSError:
+                        pass
+            levels = {"critical": 5, "low": 20, "normal": 60, "high": 85, "full": 100}
+            for supply in sorted(glob.glob("/sys/class/power_supply/*")):
+                try:
+                    with open(supply + "/scope") as f:
+                        if f.read().strip() != "Device":
+                            continue
+                    try:
+                        with open(supply + "/capacity") as f:
+                            status["batteries"].append(int(f.read().strip()))
+                    except (OSError, ValueError):
+                        with open(supply + "/capacity_level") as f:
+                            level = levels.get(f.read().strip().lower())
+                        if level:
+                            status["batteries"].append(level)
+                except OSError:
+                    continue
+        self.status = (now, status)
+        return status
+
+    def draw_status(self, right, middle):
+        """Small network and controller battery signs, drawn leftwards from `right`."""
+        c = self.canvas
+        status = self.read_status()
+        x = right
+        for level in reversed(status["batteries"][:4]):
+            # A battery outline with a fill, and a little controller dot before it.
+            body = pygame.Rect(x - 46, middle - 11, 42, 22)
+            pygame.draw.rect(c, MUTED, body, width=2, border_radius=5)
+            pygame.draw.rect(c, MUTED, (body.right, middle - 5, 4, 10), border_radius=2)
+            fill = max(4, int((body.w - 8) * level / 100))
+            color = (240, 90, 90) if level <= 20 else WHITE
+            pygame.draw.rect(c, color, (body.x + 4, body.y + 4, fill, body.h - 8), border_radius=2)
+            pad = pygame.Rect(body.x - 40, middle - 9, 30, 18)
+            pygame.draw.rect(c, MUTED, pad, border_radius=8)
+            x = pad.x - 28
+        net = status["net"]
+        if net and net[0] == "wifi":
+            bars = 1 + (net[1] > 30) + (net[1] > 55) + (net[1] > 75)
+            for i in range(4):
+                height = 7 + i * 6
+                pygame.draw.rect(c, WHITE if i < bars else (70, 64, 96),
+                                 (x - 34 + i * 9, middle + 12 - height, 6, height), border_radius=2)
+        elif net:
+            pygame.draw.rect(c, WHITE, (x - 30, middle - 10, 24, 16), width=2, border_radius=3)
+            pygame.draw.rect(c, WHITE, (x - 22, middle + 6, 8, 6))
+        else:
+            text = self.f_small.render("No internet", True, (240, 90, 90))
+            c.blit(text, (x - text.get_width(), middle - text.get_height() // 2))
 
     def draw_tile(self, tile, x, y, focused):
         c = self.canvas

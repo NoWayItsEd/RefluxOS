@@ -57,6 +57,27 @@ systemctl --global enable refluxos-guide-button.service
 systemctl enable refluxos-home-shortcut.service
 systemctl enable refluxos-update.path
 
+# Smaller updates: tell the tool that splits the image into download pieces
+# (chunkah) which files are RefluxOS's own and change often, so that a change
+# to them does not drag unrelated pieces along.
+python3 - <<'PY' || true
+import os
+def mark(path, component, interval):
+    try:
+        os.setxattr(path, "user.component", component.encode())
+        os.setxattr(path, "user.update-interval", interval.encode())
+    except OSError as error:
+        print("could not mark", path, error)
+for folder, _, names in os.walk("/ctx/system_files"):
+    for name in names:
+        path = os.path.join(folder, name)[len("/ctx/system_files"):]
+        if os.path.isfile(path) and not os.path.islink(path):
+            mark(path, "refluxos", "daily")
+mark("/usr/share/refluxos/apps/StreamingServiceLauncher.AppImage", "refluxos-apps", "monthly")
+for name in ("bazzite.webm", "bazzite-oled.webm", "bazzite-suspend.webm", "bazzite-suspend-oled.webm"):
+    mark("/usr/share/ublue-os/bazzite/" + name, "refluxos", "daily")
+PY
+
 # The boot logo lives inside the early-boot image, so that has to be rebuilt.
 # This is the same command Bazzite uses for its own builds.
 KERNELS=(/usr/lib/modules/*/initramfs.img)

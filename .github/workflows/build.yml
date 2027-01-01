@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-26.04
 
     permissions:
-      contents: read
+      contents: write   # to keep the file list of the last build (see "What changed")
       packages: write
       id-token: write
 
@@ -73,6 +73,66 @@ jobs:
           just build \
             ${IMAGE_NAME} \
             ${DEFAULT_TAG}
+
+      # Lists every file of the image with its checksum and date, and prints what
+      # differs from the build before. This shows why an update is as big as it is.
+      - name: What changed since the last build
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "${RUNNER_TEMP}"
+          cat > list-files.py <<'PY'
+          import hashlib, os
+          for top in ("/usr", "/etc", "/opt", "/var"):
+              for folder, _, names in os.walk(top):
+                  for name in sorted(names):
+                      path = os.path.join(folder, name)
+                      try:
+                          if os.path.islink(path) or not os.path.isfile(path):
+                              continue
+                          info = os.stat(path)
+                          with open(path, "rb") as f:
+                              digest = hashlib.file_digest(f, "sha256").hexdigest()
+                          print(int(info.st_mtime), info.st_size, digest, path)
+                      except OSError:
+                          pass
+          PY
+          podman run --rm -v "$PWD/list-files.py:/list-files.py:ro,Z" --entrypoint /usr/bin/python3 \
+            "${IMAGE_NAME}:${DEFAULT_TAG}" /list-files.py > files.txt || true
+          wc -l files.txt
+          gh release download build-info -R "${GITHUB_REPOSITORY}" -p files.txt.zst -O old.zst || true
+          if [[ -s old.zst ]]; then
+            zstd -dq old.zst -o old.txt
+            python3 - <<'PY'
+          def load(name):
+              files = {}
+              for line in open(name, errors="replace"):
+                  parts = line.rstrip("\n").split(" ", 3)
+                  if len(parts) == 4:
+                      files[parts[3].strip()] = (parts[2], int(parts[1]), parts[0].split(".")[0])
+              return files
+          old, new = load("old.txt"), load("files.txt")
+          content = [(new[p][1], p) for p in new if p in old and new[p][0] != old[p][0]]
+          dates = [(new[p][1], p) for p in new if p in old and new[p][0] == old[p][0]
+                   and new[p][2] != old[p][2]]
+          added = [(new[p][1], p) for p in new if p not in old]
+          gone = [(old[p][1], p) for p in old if p not in new]
+          for title, rows in (("CONTENT CHANGED", content), ("ONLY THE DATE CHANGED", dates),
+                              ("ADDED", added), ("REMOVED", gone)):
+              print("== %s: %d files, %.1f MB" % (title, len(rows), sum(r[0] for r in rows) / 1e6))
+              for size, path in sorted(rows, reverse=True)[:120]:
+                  print("   %10d  %s" % (size, path))
+          PY
+          fi
+          if [[ "${{ github.event_name }}" != "pull_request" && -s files.txt ]]; then
+            zstd -q -f files.txt -o files.txt.zst
+            gh release view build-info -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1 || \
+              gh release create build-info -R "${GITHUB_REPOSITORY}" --latest=false \
+                --title "Build information" --notes "File list of the last build. Used by the build to show what changed."
+            gh release upload build-info files.txt.zst -R "${GITHUB_REPOSITORY}" --clobber
+          fi
+          rm -f files.txt old.txt old.zst files.txt.zst list-files.py
 
       # https://github.com/coreos/chunkah for more info
       - name: Rechunk with Chunkah
