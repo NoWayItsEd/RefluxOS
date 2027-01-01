@@ -1,0 +1,5 @@
+#!/bin/bash
+# Plays the RefluxOS sleep animation on top of everything, then sleeps.
+/usr/bin/python3 /usr/share/refluxos/home/sleepanim.py &
+sleep 1.1
+exec systemctl suspend

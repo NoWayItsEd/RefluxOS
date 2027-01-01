@@ -55,6 +55,17 @@ UI_ABS_SETUP = _ioc(1, "U", 4, 28)
 UI_SET_EVBIT = _ioc(1, "U", 100, 4)
 UI_SET_KEYBIT = _ioc(1, "U", 101, 4)
 UI_SET_ABSBIT = _ioc(1, "U", 103, 4)
+# Rumble ("force feedback"): Steam uploads effects to its copy of the pad, and
+# this service has to answer each upload and pass it on to the real one.
+UI_SET_FFBIT = _ioc(1, "U", 107, 4)
+UI_BEGIN_FF_UPLOAD = _ioc(3, "U", 200, 104)
+UI_END_FF_UPLOAD = _ioc(1, "U", 201, 104)
+UI_BEGIN_FF_ERASE = _ioc(3, "U", 202, 12)
+UI_END_FF_ERASE = _ioc(1, "U", 203, 12)
+EVIOCSFF = _ioc(1, "E", 0x80, 48)
+EVIOCRMFF = _ioc(1, "E", 0x81, 4)
+EV_UINPUT, UI_FF_UPLOAD, UI_FF_ERASE = 0x0101, 1, 2
+FF_RUMBLE, FF_GAIN, FF_MAX = 0x50, 0x60, 0x7F
 
 
 def get_bits(fd, ev, max_code):
@@ -81,8 +92,16 @@ class Pad:
 
     def __init__(self, path):
         self.path = path
-        self.fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
         self.ui = None
+        try:
+            # Writing is only needed to pass rumble on to the controller.
+            self.fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+            writable = True
+        except OSError:
+            self.fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            writable = False
+        self.ff_bits = []
+        self.ff_map = {}         # effect number on Steam's copy -> on the real pad
         try:
             self.keys = get_bits(self.fd, EV_KEY, KEY_MAX)
             self.axes = get_bits(self.fd, EV_ABS, ABS_MAX)
@@ -92,8 +111,19 @@ class Pad:
             ident = bytearray(8)
             fcntl.ioctl(self.fd, EVIOCGID, ident)
             name = get_name(self.fd)[:79]
-            ui = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+            if writable:
+                try:
+                    bits = get_bits(self.fd, EV_FF, FF_MAX)
+                    if FF_RUMBLE in bits:
+                        self.ff_bits = bits
+                except OSError:
+                    pass
+            ui = os.open("/dev/uinput", os.O_RDWR | os.O_NONBLOCK)
             self.ui = ui
+            if self.ff_bits:
+                fcntl.ioctl(ui, UI_SET_EVBIT, EV_FF)
+                for bit in self.ff_bits:
+                    fcntl.ioctl(ui, UI_SET_FFBIT, bit)
             fcntl.ioctl(ui, UI_SET_EVBIT, EV_KEY)
             fcntl.ioctl(ui, UI_SET_EVBIT, EV_ABS)
             for key in self.keys:
@@ -102,7 +132,8 @@ class Pad:
                 fcntl.ioctl(ui, UI_SET_ABSBIT, axis)
                 info = self.absinfo[axis]
                 fcntl.ioctl(ui, UI_ABS_SETUP, struct.pack("HHiiiiii", axis, 0, *info))
-            fcntl.ioctl(ui, UI_DEV_SETUP, bytes(ident) + struct.pack("80sI", name, 0))
+            fcntl.ioctl(ui, UI_DEV_SETUP, bytes(ident) + struct.pack(
+                "80sI", name, 16 if self.ff_bits else 0))
             fcntl.ioctl(ui, UI_DEV_CREATE)
             fcntl.ioctl(self.fd, EVIOCGRAB, 1)
         except OSError:
@@ -118,6 +149,65 @@ class Pad:
             os.write(self.ui, EVENT.pack(int(now), int(now % 1 * 1e6), kind, code, value))
         except OSError:
             pass
+
+    def handle_rumble(self):
+        """Answer what Steam sent to its copy of the pad: rumble uploads and plays."""
+        try:
+            data = os.read(self.ui, EVENT.size * 32)
+        except OSError:
+            return
+        for offset in range(0, len(data) - EVENT.size + 1, EVENT.size):
+            _, _, kind, code, value = EVENT.unpack(data[offset:offset + EVENT.size])
+            if kind == EV_UINPUT and code == UI_FF_UPLOAD:
+                request = bytearray(104)
+                struct.pack_into("I", request, 0, value & 0xFFFFFFFF)
+                try:
+                    fcntl.ioctl(self.ui, UI_BEGIN_FF_UPLOAD, request)
+                except OSError:
+                    continue
+                result = 0
+                try:
+                    effect = bytearray(request[8:56])
+                    copy_id = struct.unpack_from("h", effect, 2)[0]
+                    struct.pack_into("h", effect, 2, self.ff_map.get(copy_id, -1))
+                    fcntl.ioctl(self.fd, EVIOCSFF, effect)
+                    self.ff_map[copy_id] = struct.unpack_from("h", effect, 2)[0]
+                except OSError as err:
+                    result = -(err.errno or 5)
+                except Exception:
+                    result = -5
+                struct.pack_into("i", request, 4, result)
+                try:
+                    fcntl.ioctl(self.ui, UI_END_FF_UPLOAD, request)
+                except OSError:
+                    pass
+            elif kind == EV_UINPUT and code == UI_FF_ERASE:
+                request = bytearray(12)
+                struct.pack_into("I", request, 0, value & 0xFFFFFFFF)
+                try:
+                    fcntl.ioctl(self.ui, UI_BEGIN_FF_ERASE, request)
+                except OSError:
+                    continue
+                real = self.ff_map.pop(struct.unpack_from("I", request, 8)[0], None)
+                if real is not None:
+                    try:
+                        fcntl.ioctl(self.fd, EVIOCRMFF, real)
+                    except OSError:
+                        pass
+                struct.pack_into("i", request, 4, 0)
+                try:
+                    fcntl.ioctl(self.ui, UI_END_FF_ERASE, request)
+                except OSError:
+                    pass
+            elif kind == EV_FF:
+                real = code if code >= FF_GAIN else self.ff_map.get(code)
+                if real is not None:
+                    now = time.time()
+                    try:
+                        os.write(self.fd, EVENT.pack(int(now), int(now % 1 * 1e6),
+                                                     EV_FF, real, value))
+                    except OSError:
+                        pass
 
     def neutral(self):
         """Let go of everything on Steam's copy: sticks centered, buttons up.
@@ -379,7 +469,7 @@ class Service:
                 pad.emit(EV_KEY, BTN_MODE, 0)
                 pad.emit(EV_SYN, 0, 0)
         elif action == "sleep":
-            subprocess.Popen(["systemctl", "suspend"])
+            subprocess.Popen(["/usr/libexec/refluxos/sleep-now"], env=steam_env(procs))
 
     # ---- home mode ---------------------------------------------------------
 
@@ -533,14 +623,18 @@ class Service:
                     pad.emit(EV_KEY, BTN_MODE, 1)
                     pad.emit(EV_SYN, 0, 0)
             fds = {pad.fd: pad for pad in self.pads.values()}
+            rumble = {pad.ui: pad for pad in self.pads.values() if pad.ff_bits}
             if not fds:
                 time.sleep(0.5)
                 continue
             try:
-                ready, _, _ = select.select(list(fds), [], [], 0.05)
+                ready, _, _ = select.select(list(fds) + list(rumble), [], [], 0.05)
             except (OSError, ValueError):
                 ready = []
             for fd in ready:
+                if fd in rumble:
+                    rumble[fd].handle_rumble()
+                    continue
                 pad = fds[fd]
                 try:
                     data = os.read(fd, EVENT.size * 64)

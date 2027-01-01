@@ -1,0 +1,23 @@
+#!/bin/bash
+# Runs as root when RefluxOS Home asks for an update (see refluxos-update.path).
+# Progress is written to /run/refluxos/update-status for Home to show:
+#   checking | ready | uptodate | failed
+STATUS=/run/refluxos/update-status
+LOG=/run/refluxos/update.log
+rm -f /run/refluxos/update-request
+say() { echo "$1" > "${STATUS}.tmp" && chmod 0644 "${STATUS}.tmp" && mv -f "${STATUS}.tmp" "$STATUS"; }
+
+say checking
+if ! bootc upgrade > "$LOG" 2>&1; then
+    say failed
+    exit 0
+fi
+# A new version waiting for the next start shows up as a "staged" entry.
+if bootc status --json 2>/dev/null | python3 -c '
+import json, sys
+status = json.load(sys.stdin).get("status", {})
+sys.exit(0 if status.get("staged") else 1)'; then
+    say ready
+else
+    say uptodate
+fi

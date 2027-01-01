@@ -87,3 +87,16 @@ drawn as an overlay on top of Steam and gets the controller through the same
 filter, so Steam no longer shows a "playing" status on the home screen.
 Streaming apps still run through a Steam entry, now named "RefluxOS TV". With
 the filter off, Home runs the old way as a Steam app.
+
+## Update and settings on Home
+
+The System row has an Update tile, which downloads the newest RefluxOS and then
+offers a restart, and a Settings tile for volume and sound output. Anything
+else (Wi-Fi, Bluetooth) opens Steam's settings for now.
+
+## Installer for other PCs
+
+Run the "Build RefluxOS installer" workflow on the Actions page. It publishes
+`RefluxOS-installer.iso` under Releases: a bootable disc image that installs
+RefluxOS directly, downloading it during installation. The image is built for
+Nvidia GTX 16xx and RTX graphics cards.

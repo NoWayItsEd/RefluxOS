@@ -55,6 +55,7 @@ chmod 0755 "${SSL_DIR}/StreamingServiceLauncher.AppImage" /usr/bin/refluxos-home
 systemctl --global enable refluxos-home-session.service
 systemctl --global enable refluxos-guide-button.service
 systemctl enable refluxos-home-shortcut.service
+systemctl enable refluxos-update.path
 
 # The boot logo lives inside the early-boot image, so that has to be rebuilt.
 # This is the same command Bazzite uses for its own builds.

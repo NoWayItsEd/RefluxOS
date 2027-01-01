@@ -1,0 +1,9 @@
+[Unit]
+Description=Start a RefluxOS update when Home asks for one
+
+[Path]
+PathExists=/run/refluxos/update-request
+Unit=refluxos-update.service
+
+[Install]
+WantedBy=multi-user.target

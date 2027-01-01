@@ -17,6 +17,7 @@ import pygame  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import padinput  # noqa: E402
+import panels  # noqa: E402
 import steamdata  # noqa: E402
 
 try:
@@ -142,6 +143,8 @@ class Home:
         self.scroll = [0.0, 0.0, 0.0]
         self.focus_anim = 1.0
         self.dialog = None      # (title, action)
+        self.panel = None       # an open Update or Settings panel
+        self.panel_tick = 0
         self.message = None     # (text, until)
         self.quit_at = None
         self.last_axis_move = 0
@@ -168,7 +171,9 @@ class Home:
         watch = [Tile("service", s["name"], (340, 190), service=s) for s in load_services()]
         system = [Tile("power", "Sleep", (340, 110), action="suspend"),
                   Tile("power", "Restart", (340, 110), action="reboot"),
-                  Tile("power", "Shut down", (340, 110), action="poweroff")]
+                  Tile("power", "Shut down", (340, 110), action="poweroff"),
+                  Tile("panel", "Update", (340, 110), panel="update"),
+                  Tile("panel", "Settings", (340, 110), panel="settings")]
         self.rows = [("Games", 170, games), ("Watch", 580, watch), ("System", 850, system)]
         for _, _, tiles in self.rows:
             for tile in tiles:
@@ -295,7 +300,9 @@ class Home:
         hint = "A  Select        In an app: hold View + Menu to come back here"
         c.blit(self.f_small.render(hint, True, MUTED), (90, H - 56))
 
-        if self.dialog:
+        if self.panel:
+            self.draw_panel()
+        elif self.dialog:
             self.draw_overlay(self.dialog[0], "A  Yes          B  No")
         elif self.message:
             self.draw_overlay(self.message[0], "")
@@ -320,6 +327,34 @@ class Home:
         ring = round_corners(ring, 24)
         c.blit(ring, (nx - border, ny - border))
         c.blit(pygame.transform.smoothscale(tile.surface, (nw, nh)), (nx, ny))
+
+    def draw_panel(self):
+        shade = pygame.Surface((W, H), pygame.SRCALPHA)
+        shade.fill((8, 6, 16, 225))
+        self.canvas.blit(shade, (0, 0))
+        lines, hint = self.panel.lines()
+        box = pygame.Rect(0, 0, 1000, 240 + 84 * max(len(lines), 2))
+        box.center = (W // 2, H // 2)
+        pygame.draw.rect(self.canvas, CARD, box, border_radius=28)
+        self.canvas.blit(self.f_big.render(self.panel.title, True, WHITE), (box.x + 56, box.y + 44))
+        y = box.y + 150
+        for i, line in enumerate(lines):
+            if isinstance(line, tuple):          # a settings row: (kind, name, value)
+                row = pygame.Rect(box.x + 36, y + i * 84, box.w - 72, 72)
+                focused = i == self.panel.focus
+                if focused:
+                    bar = round_corners(gradient(row.size, PURPLE, PINK), 16)
+                    self.canvas.blit(bar, row)
+                name = self.f_tile.render(line[1], True, WHITE if focused else MUTED)
+                value = self.f_label.render(line[2], True, WHITE)
+                self.canvas.blit(name, (row.x + 24, row.centery - name.get_height() // 2))
+                self.canvas.blit(value, (row.right - 24 - value.get_width(),
+                                         row.centery - value.get_height() // 2))
+            else:
+                text = self.f_tile.render(line, True, WHITE if i == 0 else MUTED)
+                self.canvas.blit(text, (box.x + 56, y + i * 64))
+        text = self.f_small.render(hint, True, MUTED)
+        self.canvas.blit(text, (box.x + 56, box.bottom - 62))
 
     def draw_overlay(self, title, sub):
         shade = pygame.Surface((W, H), pygame.SRCALPHA)
@@ -363,6 +398,9 @@ class Home:
             return ""
 
     def move(self, dx, dy):
+        if self.panel:
+            self.panel.move(dx, dy)
+            return
         if self.dialog:
             return
         if dy:
@@ -392,7 +430,18 @@ class Home:
             moving = True
         return moving
 
+    def open_steam(self, url):
+        """Leave Home for one of Steam's own screens."""
+        self.panel = None
+        open(STAY_FLAG, "w").close()
+        subprocess.Popen(["steam", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.quit_at = time.time() + (0.1 if self.overlay else 1.5)
+
     def select(self):
+        if self.panel:
+            if not self.panel.select():
+                self.panel = None
+            return
         if self.dialog:
             action = self.dialog[1]
             self.dialog = None
@@ -400,13 +449,9 @@ class Home:
             return
         tile = self.rows[self.row][2][self.cols[self.row]]
         if tile.kind == "steam":
-            open(STAY_FLAG, "w").close()
-            # Point Steam at the library first. Otherwise it shows its own
-            # page for RefluxOS Home when Home closes.
-            subprocess.Popen(["steam", "steam://open/games"],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            # As an overlay there is no such page to avoid, so leave at once.
-            self.quit_at = time.time() + (0.1 if self.overlay else 1.5)
+            # Point Steam at the library first. Otherwise the old full-screen
+            # Home would leave Steam on its own page for this entry.
+            self.open_steam("steam://open/games")
         elif tile.kind == "game":
             open(LAUNCH_FLAG, "w").close()
             subprocess.Popen(["steam", "steam://rungameid/" + tile.data["appid"]],
@@ -425,13 +470,19 @@ class Home:
             self.quit_at = time.time() + 4
         elif tile.kind == "service":
             self.run_service(tile.data["service"])
+        elif tile.kind == "panel":
+            if tile.data["panel"] == "update":
+                self.panel = panels.UpdatePanel()
+            else:
+                self.panel = panels.SettingsPanel(self)
         elif tile.kind == "power":
             if tile.data["action"] == "suspend":
-                subprocess.Popen(["systemctl", "suspend"])
+                subprocess.Popen(["/usr/libexec/refluxos/sleep-now"])
             else:
                 self.dialog = (tile.name + "?", tile.data["action"])
 
     def back(self):
+        self.panel = None
         self.dialog = None
 
     # ---- streaming apps --------------------------------------------------
@@ -653,6 +704,9 @@ class Home:
                 dirty = True
             if self.apply_new_art():
                 dirty = True
+            if self.panel and self.panel.animated and int(now * 2) != int(self.panel_tick * 2):
+                self.panel_tick = now
+                dirty = True
             if dirty:
                 self.draw()
                 dirty = False
@@ -716,6 +770,11 @@ def main():
     if shot:
         home.row = int(os.environ.get("REFLUXOS_HOME_ROW", "0"))
         home.cols[home.row] = int(os.environ.get("REFLUXOS_HOME_COL", "1"))
+        if os.environ.get("REFLUXOS_HOME_PANEL") == "settings":
+            home.panel = panels.SettingsPanel(home)
+            home.panel.volume, home.panel.outputs, home.panel.current = 60, [("a", "TV (HDMI)")], "a"
+        elif os.environ.get("REFLUXOS_HOME_PANEL") == "update":
+            home.panel = panels.UpdatePanel()
         if os.environ.get("REFLUXOS_HOME_DIALOG"):
             home.dialog = ("Shut down?", "poweroff")
         home.update_scroll()
