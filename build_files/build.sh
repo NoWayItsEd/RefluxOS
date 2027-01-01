@@ -26,6 +26,7 @@ install -Dm0644 "${ANIMATIONS}/sleep.webm" /usr/share/ublue-os/bazzite/bazzite-s
 
 # Adds the streaming apps to the console menu the first time each person signs in.
 systemctl --global enable refluxos-first-run.service
+systemctl --global enable refluxos-animations.service
 
 # The boot logo lives inside the early-boot image, so that has to be rebuilt.
 # This is the same command Bazzite uses for its own builds.

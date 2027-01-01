@@ -1,0 +1,9 @@
+[Unit]
+Description=RefluxOS: use the RefluxOS startup and sleep animations in Steam
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/refluxos/apply-animations
+
+[Install]
+WantedBy=default.target

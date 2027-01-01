@@ -1,0 +1,19 @@
+#!/usr/bin/bash
+# Puts the RefluxOS startup and sleep animations where Steam looks for them.
+# Bazzite only copies its videos when none are there yet, so a PC that ran
+# Bazzite first (or an older RefluxOS animation) would keep the old ones.
+dir="$HOME/.local/share/Steam/config/uioverrides/movies"
+[[ -f "$dir/bazzite_novideo" ]] && exit 0
+[[ -f "$HOME/homebrew/plugins/SDH-AnimationChanger/main.py" ]] && exit 0
+mkdir -p "$dir"
+
+startup=/usr/share/refluxos/animations/startup.webm
+sleep=/usr/share/refluxos/animations/sleep.webm
+
+for name in bigpicture_startup deck_startup oled_startup steam_os_startup; do
+    cmp -s "$startup" "$dir/$name.webm" || cp -f "$startup" "$dir/$name.webm"
+done
+for name in deck-suspend-animation-from-throbber oled-suspend-animation-from-throbber \
+            steam_os_suspend_from_throbber deck-suspend-animation oled-suspend-animation steam_os_suspend; do
+    cmp -s "$sleep" "$dir/$name.webm" || cp -f "$sleep" "$dir/$name.webm"
+done
