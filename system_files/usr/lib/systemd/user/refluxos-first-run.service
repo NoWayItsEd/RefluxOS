@@ -1,0 +1,9 @@
+[Unit]
+Description=RefluxOS: add streaming apps to the console menu
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/refluxos/first-run
+
+[Install]
+WantedBy=default.target

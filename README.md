@@ -1,7 +1,7 @@
-# Console OS
+# RefluxOS
 
 A console-style gaming OS for a living-room PC, built on [Bazzite](https://bazzite.gg).
-"Console OS" is a placeholder name.
+
 
 ## What it does
 
@@ -42,7 +42,7 @@ Then restart.
 ## Turning the desktop lock off
 
 ```
-sudo touch /etc/console-os/desktop-unlocked
+sudo touch /etc/refluxos/desktop-unlocked
 ```
 
 Based on the [Universal Blue image template](https://github.com/ublue-os/image-template).

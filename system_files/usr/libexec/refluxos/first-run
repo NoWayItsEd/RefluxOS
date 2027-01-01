@@ -4,7 +4,7 @@
 # the ones offered by "ujust get-media-app".
 services=("YouTube" "Netflix" "Amazon Prime Video" "Disney Plus")
 
-state="$HOME/.local/state/console-os"
+state="$HOME/.local/state/refluxos"
 mkdir -p "$state"
 
 pending=0

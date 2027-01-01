@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Console OS desktop lock
-Exec=/usr/libexec/console-os/desktop-lock
+Name=RefluxOS desktop lock
+Exec=/usr/libexec/refluxos/desktop-lock
 NoDisplay=true
 X-KDE-autostart-phase=1

@@ -2,15 +2,15 @@
 # Keeps the desktop for the owner. Runs whenever the desktop starts.
 # Without the owner's password, the PC goes back to the console menu.
 #
-# To turn this off for good:  sudo touch /etc/console-os/desktop-unlocked
+# To turn this off for good:  sudo touch /etc/refluxos/desktop-unlocked
 
-[[ -f /etc/console-os/desktop-unlocked ]] && exit 0
+[[ -f /etc/refluxos/desktop-unlocked ]] && exit 0
 command -v kdialog >/dev/null || exit 0
 sleep 3
 
 for attempt in 1 2 3; do
     started=$SECONDS
-    password=$(timeout 45 kdialog --title "Console OS" --password \
+    password=$(timeout 45 kdialog --title "RefluxOS" --password \
         "Enter the owner password to use the desktop. Otherwise the console menu comes back in 45 seconds.")
     status=$?
     if (( status != 0 )); then
