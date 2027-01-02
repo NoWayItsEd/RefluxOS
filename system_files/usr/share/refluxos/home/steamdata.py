@@ -714,3 +714,75 @@ def owned_not_installed(steamid, account, lookups=40):
         found.append({"appid": appid, "name": name, "art": find_art(appid), "last": 0,
                       "missing": True})
     return sorted(found, key=lambda g: g["name"].lower())
+
+
+# ---- controller rating ("Verified", "Playable") ----------------------------------
+
+COMPAT_CACHE = os.path.expanduser("~/.cache/refluxos/compat.json")
+COMPAT_GOOD = (2, 3)          # Steam's rating: 3 Verified, 2 Playable, 1 Unsupported, 0 Unknown
+
+
+def compat_rating(appid):
+    """Steam's controller and handheld rating of a game, or None when Steam did not answer."""
+    import json
+    import urllib.request
+    try:
+        with urllib.request.urlopen(
+                "https://store.steampowered.com/saleaction/ajaxgetdeckappcompatibilityreport"
+                "?nAppID=%s" % appid, timeout=8) as response:
+            data = json.load(response)
+    except Exception:
+        return None
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, dict):
+        return 0
+    try:
+        return int(results.get("resolved_category") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def controller_friendly(games, progress=None):
+    """The games Steam rates Verified or Playable. Ratings are looked up once and
+    remembered; `progress` is called with the list so far as answers arrive."""
+    import json
+    import time
+    try:
+        with open(COMPAT_CACHE, encoding="utf-8") as f:
+            cache = json.load(f)
+    except (OSError, ValueError):
+        cache = {}
+    good = [g for g in games if cache.get(g["appid"]) in COMPAT_GOOD]
+    if progress:
+        progress(list(good))
+    asked = 0
+    for game in games:
+        if game["appid"] in cache:
+            continue
+        rating = compat_rating(game["appid"])
+        if rating is None:
+            break                       # no network, or asked too often: carry on next time
+        cache[game["appid"]] = rating
+        asked += 1
+        if rating in COMPAT_GOOD:
+            good.append(game)
+            good.sort(key=lambda g: g["name"].lower())
+            if progress:
+                progress(list(good))
+        if asked % 20 == 0:
+            _save_json(COMPAT_CACHE, cache)
+        time.sleep(0.25)
+    if asked:
+        _save_json(COMPAT_CACHE, cache)
+    return good
+
+
+def _save_json(path, data):
+    import json
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(path + ".tmp", path)
+    except OSError:
+        pass

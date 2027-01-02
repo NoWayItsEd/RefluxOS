@@ -1196,9 +1196,15 @@ class LibraryPanel:
                           if all(word in g["name"].lower() for word in words)]
             self.seen_missing = len(self.home.not_installed)
             self.fetch_art()
-        elif getattr(self, "seen_missing", 0) != len(self.home.not_installed) and not self.query:
-            self.tiles = None              # the list of downloadable games just arrived
-            return self.games()
+        elif getattr(self, "seen_missing", 0) != len(self.home.not_installed):
+            # More downloadable games arrived: add them without moving the focus.
+            focused = self.tiles[self.index].data["appid"] if self.index < len(self.tiles) else None
+            self.tiles = None
+            tiles = self.games()
+            for i, tile in enumerate(tiles):
+                if tile.data["appid"] == focused:
+                    self.index = i
+            return tiles
         return self.tiles
 
     def fetch_art(self):

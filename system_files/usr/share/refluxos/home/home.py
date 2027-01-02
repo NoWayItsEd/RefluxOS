@@ -265,7 +265,13 @@ class Home:
         time.sleep(3)          # let Home appear first
         try:
             steamid = next((u["id"] for u in profiles.accounts() if u["current"]), None)
-            self.not_installed = steamdata.owned_not_installed(steamid, panels.current_account())
+            owned = steamdata.owned_not_installed(steamid, panels.current_account())
+            if panels.load_config().get("all_downloads") is True:
+                self.not_installed = owned
+            else:
+                # Only games Steam rates Verified or Playable with a controller.
+                steamdata.controller_friendly(
+                    owned, progress=lambda games: setattr(self, "not_installed", games))
         except Exception:
             pass
 
