@@ -19,10 +19,10 @@ import splash  # noqa: E402  (for mark_as_overlay)
 import re  # noqa: E402
 import subprocess  # noqa: E402
 
-BG = (16, 14, 26)
-CARD = (34, 30, 52)
-PURPLE = (150, 84, 255)
-PINK = (238, 86, 196)
+import theme  # noqa: E402
+
+_colours = theme.current()
+BG, CARD, PURPLE, PINK = _colours["bg"], _colours["card"], _colours["a"], _colours["b"]
 WHITE = (245, 242, 250)
 MUTED = (160, 152, 180)
 IDLE_SECONDS = 20

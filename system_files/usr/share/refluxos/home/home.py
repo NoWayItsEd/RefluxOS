@@ -18,10 +18,12 @@ import pygame  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import focus  # noqa: E402
+import limits  # noqa: E402
 import padinput  # noqa: E402
 import panels  # noqa: E402
 import profiles  # noqa: E402
 import steamdata  # noqa: E402
+import theme  # noqa: E402
 
 try:
     from pygame._sdl2 import controller as sdl_controller
@@ -35,6 +37,15 @@ PINK = (238, 86, 196)
 WHITE = (245, 242, 250)
 MUTED = (160, 152, 180)
 CARD = (34, 30, 52)
+
+
+
+def apply_theme():
+    """Take the colours chosen in Settings > Look."""
+    global BG, PURPLE, PINK, CARD
+    colours = theme.current()
+    BG, PURPLE, PINK, CARD = colours["bg"], colours["a"], colours["b"], colours["card"]
+
 
 RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
 PID_FILE = os.path.join(RUNTIME, "refluxos-home.pid")
@@ -136,6 +147,7 @@ class Home:
         self.f_tile = pygame.font.Font(bold, 34)
         self.f_title = pygame.font.Font(bold, 40)
         self.f_big = pygame.font.Font(bold, 56)
+        apply_theme()
         self.background = self.make_background()
         self.logo = None
         try:
@@ -181,15 +193,25 @@ class Home:
     # ---- content ---------------------------------------------------------
 
     def build_rows(self):
-        games = [Tile("steam", "Steam Library", (220, 330))]
+        layout = theme.layout()
+        cover = (280, 420) if layout == "gamesonly" else (220, 330)
+        games = [Tile("steam", "Steam Library", cover)]
         if os.environ.get("REFLUXOS_HOME_FAKE"):
             found = [{"appid": str(i), "name": n, "art": None} for i, n in enumerate(
                 ["Rocket League", "Forza Horizon 5", "Hades II", "It Takes Two",
                  "EA SPORTS FC 26", "Stardew Valley", "Overcooked! 2"])]
         else:
             found = steamdata.installed_games()
+            try:
+                # Non-Steam games sit between the others, by when they were last played.
+                found = sorted(found + steamdata.shortcut_games(),
+                               key=lambda g: (-g.get("last", 0), g["name"].lower()))
+            except Exception:
+                pass
         for g in found:
-            games.append(Tile("game", g["name"], (220, 330), appid=g["appid"], art=g["art"]))
+            games.append(Tile("game", g["name"], cover, appid=g["appid"], art=g["art"],
+                              gameid=g.get("gameid"), shortcut=bool(g.get("shortcut")),
+                              last=g.get("last", 0)))
         watch = [Tile("service", s["name"], (340, 190), service=s) for s in load_services()]
         small = (280, 110)
         system = [Tile("power", "Sleep", small, action="suspend"),
@@ -202,7 +224,12 @@ class Home:
                   Tile("power", "Shut down", small, action="poweroff")]
         if len(profiles.accounts()) > 1 or os.environ.get("REFLUXOS_HOME_FAKE"):
             system.append(Tile("panel", "Switch profile", small, panel="profile"))
-        self.rows = [("Games", 170, games), ("Watch", 580, watch), ("System", 850, system)]
+        if layout == "watch":
+            self.rows = [("Watch", 170, watch), ("Games", 440, games), ("System", 850, system)]
+        elif layout == "gamesonly":
+            self.rows = [("Games", 170, games), ("System", 760, system)]
+        else:
+            self.rows = [("Games", 170, games), ("Watch", 580, watch), ("System", 850, system)]
         for _, _, tiles in self.rows:
             for tile in tiles:
                 tile.surface = self.render_tile(tile)
@@ -212,13 +239,17 @@ class Home:
 
     def reload(self):
         """Apply changed settings: the background and which tiles are shown."""
+        apply_theme()
         self.background = self.make_background()
         self.build_rows()
-        self.cols = [min(c, len(tiles) - 1) for c, (_, _, tiles) in zip(self.cols, self.rows)]
+        self.row = min(self.row, len(self.rows) - 1)
+        self.cols = [min(c, len(tiles) - 1) for c, (_, _, tiles) in zip(self.cols, self.rows)] \
+            + [0] * (3 - len(self.rows))
+        self.scroll = [0.0, 0.0, 0.0]
 
     def fetch_missing_art(self):
         """Download covers Steam has not cached yet; the main loop swaps them in."""
-        for tile in self.rows[0][2]:
+        for tile in [t for _, _, tiles in self.rows for t in tiles]:
             if tile.kind == "game" and not tile.data.get("art"):
                 path = steamdata.download_art(tile.data["appid"])
                 if path:
@@ -295,7 +326,7 @@ class Home:
                     text = self.f_tile.render(line, True, WHITE)
                     surf.blit(text, ((w - text.get_width()) // 2, 125 + i * 42))
         elif tile.kind == "game":
-            surf.blit(gradient((w, h), (52, 40, 92), (30, 26, 48), vertical=True), (0, 0))
+            surf.blit(gradient((w, h), lerp(CARD, PURPLE, 0.28), CARD, vertical=True), (0, 0))
             lines = self.wrap(tile.name, self.f_label, w - 36)
             y = (h - len(lines) * 36) // 2
             for i, line in enumerate(lines):
@@ -770,8 +801,16 @@ class Home:
                 self.dialog = (tile.name + "?", tile.data["action"])
 
     def play(self, tile):
+        try:
+            left = limits.remaining(limits.player())
+        except Exception:
+            left = None
+        if left is not None and left <= 0:
+            self.toast = ("No play time left today", time.time() + 6)
+            self.sound("back")
+            return
         open(LAUNCH_FLAG, "w").close()
-        self.ask_steam_to_run(tile.data["appid"])
+        self.ask_steam_to_run(tile.data.get("gameid") or tile.data["appid"])
         self.start_launch_screen(tile)
 
     def ask_steam_to_run(self, appid):
@@ -956,7 +995,8 @@ class Home:
         """Fill the screen with the game's own artwork until the game is in front."""
         appid = tile.data["appid"]
         self.launch = {"appid": appid, "name": tile.name, "since": time.time(), "seen": None,
-                       "hero": None, "logo": None, "loaded": {}}
+                       "hero": None, "logo": None, "loaded": {},
+                       "run": tile.data.get("gameid") or appid}
         if self.overlay:
             if self.focus_watch is None:
                 self.focus_watch = focus.FocusWatcher()
@@ -993,7 +1033,7 @@ class Home:
             if not launch.get("started"):
                 if waited > 8 and not launch.get("retried"):
                     launch["retried"] = True
-                    self.ask_steam_to_run(launch["appid"])
+                    self.ask_steam_to_run(launch.get("run") or launch["appid"])
                 elif waited > 25:
                     self.launch_failed()
                     return False
@@ -1397,6 +1437,11 @@ def main():
             home.panel.loaded_at = time.time() + 99
             home.panel.items = [{"name": "Forza Horizon 5", "percent": 42, "waiting": False},
                                 {"name": "Hades II", "percent": 0, "waiting": True}]
+        elif os.environ.get("REFLUXOS_HOME_PANEL") == "look":
+            home.panel = panels.LookPanel(home)
+        elif os.environ.get("REFLUXOS_HOME_PANEL") == "limits":
+            home.panel = panels.LimitsPanel(home)
+            home.panel.fake = True
         elif os.environ.get("REFLUXOS_HOME_PANEL") == "update":
             home.panel = panels.UpdatePanel()
         if os.environ.get("REFLUXOS_HOME_DIALOG"):

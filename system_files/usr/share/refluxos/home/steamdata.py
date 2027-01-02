@@ -79,14 +79,35 @@ def find_big_art(appid, kind):
             candidates.append(path)
         elif kind == "logo" and name == "logo.png":
             candidates.append(path)
+    # Pictures the owner set in Steam, and the only ones non-Steam games have.
+    candidates = grid_art(appid, "_" + kind) + candidates
     for path in candidates:
         if os.path.isfile(path) and os.path.getsize(path) > 2000:
             return path
     return None
 
 
+def is_shortcut(appid):
+    """Non-Steam games have ids in the upper half of the 32-bit range."""
+    try:
+        return int(appid) >= 0x80000000
+    except (TypeError, ValueError):
+        return False
+
+
+def grid_art(appid, ending):
+    """Custom pictures from Steam's grid folders: ending "p" (cover), "_hero", "_logo"."""
+    found = []
+    for user_dir in steam_user_dirs():
+        for ext in (".png", ".jpg", ".jpeg"):
+            found.append(os.path.join(user_dir, "config", "grid", "%s%s%s" % (appid, ending, ext)))
+    return [path for path in found if os.path.isfile(path)]
+
+
 def download_big_art(appid, kind):
     import urllib.request
+    if is_shortcut(appid):
+        return None
     ending = ".png" if kind == "logo" else ".jpg"
     target = os.path.join(ART_CACHE, "%s_%s%s" % (appid, kind, ending))
     for url in (LOGO_URLS if kind == "logo" else HERO_URLS):
@@ -107,6 +128,8 @@ def download_big_art(appid, kind):
 def download_art(appid):
     """Fetch a cover from Steam's servers when the local cache has none."""
     import urllib.request
+    if is_shortcut(appid):
+        return None
     target = os.path.join(ART_CACHE, appid + ".jpg")
     for url in ART_URLS:
         try:
@@ -221,6 +244,41 @@ def steam_user_dirs():
         if name.isdigit() and name != "0" and os.path.isdir(path):
             dirs.append(path)
     return dirs
+
+
+def shortcut_games(user_dirs=None):
+    """Non-Steam games added to Steam (Epic and GOG through Heroic or Lutris,
+    emulators, anything else): [{appid, gameid, name, last, art, shortcut}]."""
+    games = {}
+    for user_dir in (user_dirs if user_dirs is not None else steam_user_dirs()):
+        try:
+            with open(os.path.join(user_dir, "config", "shortcuts.vdf"), "rb") as f:
+                root, _ = _parse_map(f.read(), 0)
+        except (OSError, ValueError, IndexError, struct.error):
+            continue
+        for key, value in root:
+            if key.lower() != "shortcuts" or not isinstance(value, list):
+                continue
+            for _, entry in value:
+                if not isinstance(entry, list):
+                    continue
+                fields = {k.lower(): v for k, v in entry}
+                name = str(fields.get("appname") or "").strip()
+                exe = str(fields.get("exe") or "")
+                if not name or exe.strip('"') == HOME_EXE.strip('"') or fields.get("ishidden"):
+                    continue
+                appid = fields.get("appid")
+                if isinstance(appid, int) and appid:
+                    appid &= 0xFFFFFFFF
+                else:
+                    appid = (zlib.crc32((exe + name).encode()) | 0x80000000) & 0xFFFFFFFF
+                last = fields.get("lastplaytime")
+                last = last & 0xFFFFFFFF if isinstance(last, int) else 0
+                art = grid_art(appid, "p") or grid_art(appid, "")
+                games[appid] = {"appid": str(appid), "gameid": str((appid << 32) | 0x02000000),
+                                "name": name, "last": last, "art": art[0] if art else None,
+                                "shortcut": True}
+    return list(games.values())
 
 
 def shortcut_present(user_dir):

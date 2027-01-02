@@ -7,8 +7,10 @@ import subprocess
 import threading
 import time
 
+import limits
 import profiles
 import steamdata
+import theme
 
 CONFIG = os.path.expanduser("~/.config/refluxos/home.json")
 WELCOME_DONE = os.path.expanduser("~/.config/refluxos/welcome-done")
@@ -163,7 +165,8 @@ class SettingsPanel:
         rows.append(("bluetooth", "Bluetooth", self.bluetooth))
         rows.append(("sounds", "Menu sounds", "Off" if load_config().get("sounds") is False else "On"))
         rows.append(("apps", "Streaming apps", "Choose"))
-        rows.append(("background", "Background", "Choose"))
+        rows.append(("look", "Look", theme.current()["name"]))
+        rows.append(("limits", "Play time limits", "Open"))
         rows.append(("shots", "Screenshots", "View"))
         if len(profiles.accounts()) > 0:
             rows.append(("pins", "Profile PINs", "Open"))
@@ -208,8 +211,17 @@ class SettingsPanel:
             self.home.load_sounds()
         elif kind == "apps":
             return AppsPanel(self.home)
-        elif kind == "background":
-            return BackgroundPanel(self.home)
+        elif kind == "look":
+            return LookPanel(self.home)
+        elif kind == "limits":
+            if profiles.has_pin(limits.PIN_ID):
+                def check(pin):
+                    if profiles.check_pin(limits.PIN_ID, pin):
+                        return LimitsPanel(self.home)
+                    self.home.toast = ("Wrong PIN", time.time() + 5)
+                return KeyboardPanel(self.home, "PIN for play time limits", self, check,
+                                     digits=True)
+            return LimitsPanel(self.home)
         elif kind == "shots":
             return ScreenshotsPanel(self.home)
         elif kind == "steam":
@@ -805,6 +817,102 @@ class BackgroundPanel(ListPanel):
         self.home.reload()
         return True
 
+    def back(self):
+        return LookPanel(self.home)
+
+
+# ---- look: colours, layout, background -----------------------------------------
+
+class LookPanel(ListPanel):
+    name = "Look"
+    hint = "A  Change        B  Back"
+
+    def all_rows(self):
+        layout = dict(theme.LAYOUTS)[theme.layout()]
+        picture = load_config().get("background")
+        return [("theme", "Colours", "◀  %s  ▶" % theme.current()["name"]),
+                ("layout", "Layout", "◀  %s  ▶" % layout),
+                ("background", "Background picture",
+                 os.path.basename(picture)[:28] if isinstance(picture, str) else "None")]
+
+    def change(self, kind, step):
+        if kind == "theme":
+            names = theme.names()
+            save_config(theme=names[(names.index(theme.current()["name"]) + step) % len(names)])
+        elif kind == "layout":
+            keys = [key for key, _ in theme.LAYOUTS]
+            save_config(layout=keys[(keys.index(theme.layout()) + step) % len(keys)])
+        else:
+            return
+        self.home.reload()
+
+    def move(self, dx, dy):
+        super().move(dx, dy)
+        if dx:
+            rows, _ = self.window()
+            self.change(rows[self.index][0], 1 if dx > 0 else -1)
+
+    def select(self):
+        rows, _ = self.window()
+        if rows[self.index][0] == "background":
+            return BackgroundPanel(self.home)
+        self.change(rows[self.index][0], 1)
+        return True
+
+
+# ---- play time limits ----------------------------------------------------------
+
+class LimitsPanel(ListPanel):
+    name = "Play time limits"
+    hint = "A  Change        B  Back        Counts the time a game is on screen"
+    fake = False
+
+    def all_rows(self):
+        people = [("1", "Ed"), ("2", "Dad")] if self.fake else limits.players()
+        rows = []
+        for who, name in people:
+            minutes = 90 if self.fake and who == "1" else limits.limit(who)
+            rows.append(("limit", name[:24], "◀  %s  ▶" % limits.describe(minutes), who))
+            if minutes:
+                left = 25 * 60 if self.fake else limits.remaining(who)
+                rows.append(("extra", "   30 more minutes today", limits.describe_left(left), who))
+        rows.append(("pin", "PIN for this screen",
+                     "Set, press A to remove" if profiles.has_pin(limits.PIN_ID) else "None, press A to set"))
+        return rows
+
+    def change(self, who, step):
+        choices = limits.CHOICES
+        now = limits.limit(who)
+        index = choices.index(now) if now in choices else 0
+        limits.set_limit(who, choices[(index + step) % len(choices)])
+
+    def move(self, dx, dy):
+        super().move(dx, dy)
+        if dx:
+            rows, _ = self.window()
+            if rows[self.index][0] == "limit":
+                self.change(rows[self.index][3], 1 if dx > 0 else -1)
+
+    def select(self):
+        rows, _ = self.window()
+        row = rows[self.index]
+        if row[0] == "limit":
+            self.change(row[3], 1)
+        elif row[0] == "extra":
+            limits.add_extra(row[3], 30)
+            self.say("30 minutes added", 5)
+        elif row[0] == "pin":
+            if profiles.has_pin(limits.PIN_ID):
+                profiles.set_pin(limits.PIN_ID, "")
+                self.say("PIN removed", 5)
+                return True
+
+            def save(pin):
+                profiles.set_pin(limits.PIN_ID, pin)
+                self.say("PIN set", 5)
+            return KeyboardPanel(self.home, "New PIN for play time limits", self, save, digits=True)
+        return True
+
 
 # ---- screenshots --------------------------------------------------------------
 
@@ -900,6 +1008,8 @@ class WelcomePanel:
 # ---- game page ----------------------------------------------------------------
 
 def time_played(minutes):
+    if minutes < 0:
+        return ""
     if minutes <= 0:
         return "Not played yet"
     if minutes < 60:
@@ -939,13 +1049,20 @@ class GamePanel:
         self.title = tile.name
         self.focus = 0
         self.buttons = [("play", "Play"), ("steam", "Open in Steam"), ("uninstall", "Uninstall")]
+        self.shortcut = bool(tile.data.get("shortcut"))
+        if self.shortcut:
+            # Steam keeps no page, play time or uninstaller for these.
+            self.buttons = [("play", "Play")]
         self.stats = None
         self.art = {"hero": None, "logo": None}
         self.loaded = {}
         self.hint = "A  Choose        B  Back"
 
         def work():
-            self.stats = steamdata.game_stats(self.appid)
+            if self.shortcut:
+                self.stats = {"minutes": -1, "last": tile.data.get("last", 0), "size": 0}
+            else:
+                self.stats = steamdata.game_stats(self.appid)
             for kind in ("hero", "logo"):
                 self.art[kind] = steamdata.find_big_art(self.appid, kind) \
                     or steamdata.download_big_art(self.appid, kind)

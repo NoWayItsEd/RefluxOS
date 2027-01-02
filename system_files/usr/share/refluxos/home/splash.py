@@ -20,7 +20,8 @@ MAX_SECONDS = 30
 BG = (16, 14, 26)
 
 
-def mark_as_overlay(window):
+def set_property(window, name, number):
+    """Set a whole-number property on one of our windows. True when it worked."""
     x11 = ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6")
     x11.XOpenDisplay.restype = ctypes.c_void_p
     x11.XInternAtom.restype = ctypes.c_ulong
@@ -32,14 +33,27 @@ def mark_as_overlay(window):
     display = x11.XOpenDisplay(None)
     if not display:
         return False
-    atom = x11.XInternAtom(display, b"GAMESCOPE_EXTERNAL_OVERLAY", 0)
-    value = (ctypes.c_ulong * 1)(1)
+    atom = x11.XInternAtom(display, name, 0)
+    value = (ctypes.c_ulong * 1)(number)
     x11.XChangeProperty(display, window, atom, 6, 32, 0, value, 1)  # 6 = CARDINAL
     x11.XFlush(display)
     return True
 
 
+def mark_as_overlay(window):
+    return set_property(window, b"GAMESCOPE_EXTERNAL_OVERLAY", 1)
+
+
 def main():
+    global BG
+    accent = (238, 86, 196)
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import theme
+        colours = theme.current()
+        BG, accent = colours["bg"], colours["b"]
+    except Exception:
+        pass
     pygame.display.init()
     pygame.font.init()
     shot = os.environ.get("REFLUXOS_HOME_SCREENSHOT")
@@ -65,7 +79,7 @@ def main():
         pass
     font = pygame.font.Font(os.path.join(here, "fonts", "Inter-SemiBold.otf"), h // 18)
     name = font.render("Reflux", True, (245, 242, 250))
-    os_part = font.render("OS", True, (238, 86, 196))
+    os_part = font.render("OS", True, accent)
     clock = pygame.time.Clock()
     start = time.time()
     limit = MAX_SECONDS
@@ -95,7 +109,7 @@ def main():
         for i in range(3):
             phase = (now * 1.6 - i * 0.25) % 1.0
             glow = 0.35 + 0.65 * max(0.0, 1 - abs(phase - 0.5) * 2)
-            color = tuple(int(BG[c] + ((238, 86, 196)[c] - BG[c]) * glow) for c in range(3))
+            color = tuple(int(BG[c] + (accent[c] - BG[c]) * glow) for c in range(3))
             pygame.draw.circle(screen, color, (w // 2 + (i - 1) * (h // 30), ty + h // 7), h // 120)
         pygame.display.flip()
         if shot:

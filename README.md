@@ -124,3 +124,13 @@ RefluxOS directly, downloading it during installation:
   (image `ghcr.io/nowayitsed/console-os`)
 - `RefluxOS-installer-amd.iso` for AMD and Intel graphics
   (image `ghcr.io/nowayitsed/console-os-amd`)
+
+## Look, non-Steam games and play time limits
+
+- **Settings > Look** picks one of six colour sets and one of three layouts (Games first, Watch first, Games only), plus the background picture. Stored as `theme` and `layout` in `~/.config/refluxos/home.json`.
+- **Non-Steam games** that were added to Steam (Heroic for Epic and GOG, Lutris, emulators) show up as normal tiles, with the cover set in Steam.
+- **Settings > Play time limits** sets minutes a day per profile, guarded by an optional PIN. The session counts the time a game is on screen (`~/.local/state/refluxos/played.json`), warns five minutes before the end, then gives one minute to save and closes the game.
+
+## Website
+
+`docs/` is a small site for friends with the downloads and the setup steps, served by GitHub Pages.

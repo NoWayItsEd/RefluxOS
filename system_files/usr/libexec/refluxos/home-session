@@ -12,6 +12,7 @@ import time
 
 sys.path.insert(0, "/usr/share/refluxos/home")
 import focus
+import limits
 import steamdata
 
 RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
@@ -123,8 +124,103 @@ class Notifier:
                 pass
 
 
+class PlayTime:
+    """Counts the time a game is on screen and ends the game when the day's
+    limit is used up: a warning five minutes before, then one minute to save."""
+
+    def __init__(self):
+        self.last = None
+        self.unsaved = 0.0
+        self.saved_at = 0
+        self.warned = None         # (day, who) already told about the last minutes
+        self.close_at = None
+        self.kill_at = None
+        self.note = None
+
+    def say(self, env, seconds, *lines):
+        try:
+            if self.note is not None and self.note.poll() is None:
+                self.note.terminate()
+            self.note = subprocess.Popen(
+                ["/usr/bin/python3", "/usr/share/refluxos/home/note.py", str(seconds)] + list(lines),
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
+
+    def games(self, procs):
+        """Pids of everything Steam started as a game (not the streaming apps)."""
+        own = str(steamdata.HOME_APPID)
+        roots = {pid for pid, name, cmd in procs
+                 if name == "reaper" and "SteamLaunch" in cmd and ("AppId=" + own) not in cmd}
+        if not roots:
+            return []
+        parents = {}
+        for pid, _, _ in procs:
+            try:
+                with open("/proc/%d/stat" % pid) as f:
+                    parents[pid] = int(f.read().rsplit(")", 1)[1].split()[1])
+            except (OSError, ValueError, IndexError):
+                pass
+        found = []
+        for pid in parents:
+            walk, steps = pid, 0
+            while walk in parents and steps < 40:
+                walk, steps = parents[walk], steps + 1
+                if walk in roots:
+                    found.append(pid)
+                    break
+        return found
+
+    def tick(self, now, playing, procs, env):
+        step = now - self.last if self.last else 0
+        self.last = now
+        try:
+            who = limits.player()
+            if playing and 0 < step < 3:       # longer gaps are sleep, not play
+                self.unsaved += step
+            if self.unsaved and (now - self.saved_at > 15 or not playing):
+                limits.add_played(who, self.unsaved)
+                self.unsaved, self.saved_at = 0.0, now
+            left = limits.remaining(who)
+        except Exception:
+            return
+        if left is not None:
+            left -= self.unsaved
+        if self.kill_at and now > self.kill_at:
+            for pid in self.games(procs):
+                try:
+                    os.kill(pid, 9)
+                except OSError:
+                    pass
+            self.kill_at = None
+        if self.kill_at:
+            return
+        if left is None or left > 0 or not playing:
+            self.close_at = None
+            if left is not None and playing and left <= 300:
+                key = (time.strftime("%Y-%m-%d"), who)
+                if self.warned != key:
+                    self.warned = key
+                    self.say(env, 5, "5 minutes of play time left today", "Find a place to save.")
+            elif left is None or left > 300:
+                self.warned = None
+            return
+        if self.close_at is None:
+            self.close_at = now + 60
+            self.say(env, 8, "Play time is over for today", "Save now. The game closes in one minute.")
+        elif now > self.close_at:
+            self.close_at = None
+            for pid in self.games(procs):
+                try:
+                    os.kill(pid, 15)
+                except OSError:
+                    pass
+            self.kill_at = now + 8
+
+
 def main():
     notifier = Notifier()
+    play_time = PlayTime()
     steam_seen = None
     failures = 0
     next_try = 0
@@ -167,6 +263,11 @@ def main():
                 cover = None
         game_was_in_front = game_in_front
         notifier.look(now)
+        if watch.works:
+            playing = game_in_front and watch.app != steamdata.HOME_APPID
+        else:
+            playing = bool(play_time.games(procs))
+        play_time.tick(now, playing, procs, steam_env(steam[0]))
         if os.path.exists(KICK_FILE):
             # Someone asked for Home: forget everything that holds it back.
             for flag in (KICK_FILE, STAY_FLAG, LAUNCH_FLAG):

@@ -14,6 +14,10 @@ on:
         description: "Fedora version of the installer (blank: same as the image)"
         required: false
         default: ""
+      publish:
+        description: "Publish the installer on the Releases page (off: only build and test it)"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -58,17 +62,58 @@ jobs:
           sudo podman run --rm --privileged \
             -v "${PWD}:/work:Z" -e VERSION="${{ steps.version.outputs.fedora }}" -e ISO_NAME="${ISO}" \
             "quay.io/fedora/fedora:${{ steps.version.outputs.fedora }}" bash -euxc '
-              dnf -y install lorax xorriso curl
+              dnf -y install lorax xorriso curl cpio gzip
               BASE="https://dl.fedoraproject.org/pub/fedora/linux/releases/${VERSION}/Everything/x86_64/iso"
               ISO="$(curl -fsSL "${BASE}/" | grep -oE "Fedora-Everything-netinst-x86_64-${VERSION}-[0-9.]+\.iso" | head -n1)"
               [[ -n "${ISO}" ]]
               curl -fL --retry 3 -o /tmp/netinst.iso "${BASE}/${ISO}"
-              mkksiso --ks /work/installer/refluxos.ks -V RefluxOS /tmp/netinst.iso "/work/out/${ISO_NAME}"
+              # RefluxOS branding: the installer takes its name from os-release,
+              # and its side picture from the pixmaps folder. Both are laid over
+              # the installer system by a small "updates" image on the disc.
+              EXTRA=()
+              if mkksiso --help | grep -q -- "--updates"; then
+                mkdir -p /tmp/brand/usr/lib /tmp/brand/usr/share/anaconda/pixmaps
+                grep -vE "^(VARIANT|VARIANT_ID|NAME|PRETTY_NAME)=" /usr/lib/os-release > /tmp/brand/usr/lib/os-release
+                printf "NAME=\"RefluxOS\"\nPRETTY_NAME=\"RefluxOS\"\n" >> /tmp/brand/usr/lib/os-release
+                cp /work/installer/branding/sidebar-logo.png /tmp/brand/usr/share/anaconda/pixmaps/
+                (cd /tmp/brand && find . | cpio -c -o | gzip -9 > /tmp/refluxos-updates.img)
+                EXTRA+=(--updates /tmp/refluxos-updates.img)
+              fi
+              # The start menu of the disc.
+              if mkksiso --help | grep -q -- "--replace"; then
+                EXTRA+=(-R "Install Fedora" "Install RefluxOS" -R "install Fedora" "install RefluxOS"
+                        -R "a Fedora system" "a RefluxOS system")
+              fi
+              mkksiso --ks /work/installer/refluxos.ks -V RefluxOS "${EXTRA[@]}" /tmp/netinst.iso "/work/out/${ISO_NAME}"
             '
           ls -lh out
           (cd out && sha256sum "${ISO}" | sudo tee "${ISO}.sha256")
 
+      - name: Start the installer in a test machine and take pictures
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils imagemagick
+          qemu-img create -f qcow2 /tmp/disk.qcow2 40G
+          ACCEL="-accel tcg"; [[ -w /dev/kvm ]] || sudo chmod 666 /dev/kvm || true
+          [[ -w /dev/kvm ]] && ACCEL="-accel kvm -cpu host"
+          qemu-system-x86_64 ${ACCEL} -m 6144 -smp 4 -display none -vga std \
+            -drive file=/tmp/disk.qcow2,if=virtio -cdrom "out/${ISO}" -boot d \
+            -nic user,model=virtio-net-pci -qmp unix:/tmp/qmp.sock,server,nowait -daemonize
+          python3 installer/test-boot.py /tmp/qmp.sock /tmp/shots
+          mkdir -p shots
+          for f in /tmp/shots/*.ppm; do
+            convert "$f" "shots/installer-test-${{ inputs.variant }}-$(basename "${f%.ppm}").png"
+          done
+          gh release view installer --repo "${{ github.repository }}" >/dev/null 2>&1 || \
+            gh release create installer --repo "${{ github.repository }}" --title "RefluxOS installer" --notes "RefluxOS installer"
+          gh release upload installer --repo "${{ github.repository }}" --clobber shots/*.png
+
       - name: Publish on the Releases page
+        if: ${{ inputs.publish }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

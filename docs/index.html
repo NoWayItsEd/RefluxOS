@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RefluxOS: turn a gaming PC into a console</title>
+<meta name="description" content="RefluxOS makes a gaming PC start straight into a console-style home screen you drive with a controller. Free, based on Bazzite.">
+<link rel="icon" href="img/logo.png">
+<style>
+  :root { --bg:#100e1a; --card:#221e34; --line:#352f52; --text:#f5f2fa; --muted:#a8a0bd; --a:#9654ff; --b:#ee56c4; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:17px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  a { color:#d9a6ff; }
+  .wrap { max-width:1040px; margin:0 auto; padding:0 24px; }
+  header { padding:72px 0 40px; text-align:center;
+           background:radial-gradient(900px 500px at 15% -10%, rgba(150,84,255,.28), transparent 70%),
+                      radial-gradient(800px 500px at 90% 110%, rgba(238,86,196,.22), transparent 70%); }
+  header img.logo { width:112px; height:112px; }
+  h1 { font-size:clamp(40px,7vw,68px); margin:12px 0 8px; letter-spacing:-1px; }
+  h1 span { color:var(--b); }
+  .lead { font-size:21px; color:var(--muted); max-width:680px; margin:0 auto 28px; }
+  .buttons { display:flex; gap:14px; justify-content:center; flex-wrap:wrap; }
+  .btn { display:inline-block; padding:14px 26px; border-radius:14px; font-weight:600; text-decoration:none; color:#fff;
+         background:linear-gradient(90deg,var(--a),var(--b)); }
+  .btn.ghost { background:var(--card); border:1px solid var(--line); }
+  .btn small { display:block; font-weight:400; opacity:.85; font-size:13px; }
+  .shot { width:100%; border-radius:18px; border:1px solid var(--line); display:block; margin:36px auto 0; box-shadow:0 30px 80px rgba(0,0,0,.5); }
+  h2 { font-size:32px; margin:72px 0 18px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:20px; }
+  .card h3 { margin:0 0 6px; font-size:19px; }
+  .card p { margin:0; color:var(--muted); font-size:15.5px; }
+  .pair { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:16px; }
+  .pair img { width:100%; border-radius:14px; border:1px solid var(--line); display:block; }
+  ol.steps { counter-reset:s; list-style:none; padding:0; margin:0; }
+  ol.steps li { counter-increment:s; position:relative; padding:18px 20px 18px 74px; margin-bottom:12px;
+                background:var(--card); border:1px solid var(--line); border-radius:16px; }
+  ol.steps li::before { content:counter(s); position:absolute; left:20px; top:18px; width:38px; height:38px; border-radius:50%;
+                        background:linear-gradient(135deg,var(--a),var(--b)); display:grid; place-items:center; font-weight:700; }
+  ol.steps b { display:block; font-size:18px; }
+  ol.steps span { color:var(--muted); }
+  .warn { border-left:5px solid var(--b); background:var(--card); padding:16px 20px; border-radius:12px; margin:18px 0; }
+  code { background:#0b0a12; padding:2px 7px; border-radius:6px; font-size:.92em; }
+  details { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px 20px; margin-bottom:10px; }
+  summary { cursor:pointer; font-weight:600; }
+  details p { color:var(--muted); margin:10px 0 2px; }
+  footer { margin:80px 0 40px; color:var(--muted); font-size:14.5px; text-align:center; }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <img class="logo" src="img/logo.png" alt="RefluxOS logo">
+    <h1>Reflux<span>OS</span></h1>
+    <p class="lead">Turn a gaming PC into a console. It starts straight into a home screen you drive with a controller: your games, your streaming apps, nothing else in the way.</p>
+    <div class="buttons">
+      <a class="btn" href="https://github.com/NoWayItsEd/RefluxOS/releases/download/installer/RefluxOS-installer.iso">Download for Nvidia<small>GTX 16 series and RTX cards</small></a>
+      <a class="btn" href="https://github.com/NoWayItsEd/RefluxOS/releases/download/installer/RefluxOS-installer-amd.iso">Download for AMD and Intel<small>Radeon and Arc graphics</small></a>
+      <a class="btn ghost" href="#install">How to install<small>about 30 minutes</small></a>
+    </div>
+    <img class="shot" src="img/home.jpg" alt="The RefluxOS home screen with rows for games, streaming apps and system tiles">
+  </div>
+</header>
+
+<main class="wrap">
+  <h2>What you get</h2>
+  <div class="grid">
+    <div class="card"><h3>A real home screen</h3><p>Games with their covers, streaming apps and power tiles on one screen. Press A to play.</p></div>
+    <div class="card"><h3>Controller only</h3><p>Wi-Fi, Bluetooth, sound and updates all work with a controller. No keyboard needed after setup.</p></div>
+    <div class="card"><h3>The Xbox button</h3><p>Tap it anywhere for a quick menu: back to Home, volume, frame rate, sleep.</p></div>
+    <div class="card"><h3>Steam and more</h3><p>Your Steam library, plus Epic, GOG and emulator games you add to Steam.</p></div>
+    <div class="card"><h3>Streaming built in</h3><p>YouTube, Netflix, Prime Video, Disney+, Twitch, Spotify and more as tiles.</p></div>
+    <div class="card"><h3>Profiles and limits</h3><p>One profile per Steam account, optional PINs, and daily play time limits.</p></div>
+    <div class="card"><h3>Make it yours</h3><p>Six colour themes, three layouts and your own background picture.</p></div>
+    <div class="card"><h3>One-button updates</h3><p>The Update tile fetches the newest version. If an update goes wrong, the previous one is still there.</p></div>
+  </div>
+
+  <h2>A closer look</h2>
+  <div class="pair">
+    <img src="img/settings.jpg" alt="Settings panel on the home screen">
+    <img src="img/ocean.jpg" alt="The Ocean theme with the streaming row first">
+  </div>
+
+  <h2>What you need</h2>
+  <div class="grid">
+    <div class="card"><h3>A gaming PC</h3><p>64-bit, 8 GB of memory or more, and a drive of 64 GB or more that can be erased.</p></div>
+    <div class="card"><h3>A supported graphics card</h3><p>Nvidia GTX 16 series or RTX, or any recent AMD Radeon or Intel Arc.</p></div>
+    <div class="card"><h3>A USB stick</h3><p>2 GB or more. Everything on it is erased.</p></div>
+    <div class="card"><h3>Internet</h3><p>The installer downloads RefluxOS while it installs. A network cable is the easiest.</p></div>
+  </div>
+
+  <h2 id="install">How to install</h2>
+  <div class="warn"><b>Installing erases the drive you pick.</b> Windows, games and files on that drive are gone afterwards. Copy anything you want to keep somewhere else first.</div>
+  <ol class="steps">
+    <li><b>Download the installer</b><span>Pick the button above that matches your graphics card. The file is about 1 GB.</span></li>
+    <li><b>Write it to a USB stick</b><span>On Windows use <a href="https://rufus.ie/">Rufus</a> and choose "DD image mode" when it asks. On any system <a href="https://fedoraproject.org/workstation/download">Fedora Media Writer</a> or <a href="https://etcher.balena.io/">balenaEtcher</a> also work.</span></li>
+    <li><b>Start the PC from the USB stick</b><span>Plug it in, turn the PC on and tap the boot menu key right away. It is usually F8, F11, F12 or Esc, and is shown briefly on screen. Choose the USB stick, then "Install RefluxOS".</span></li>
+    <li><b>Answer the installer's questions</b><span>Pick your language, the drive to install on and a user name with a password. You need a keyboard and mouse for this part only. Then press "Begin installation" and wait. It downloads several GB, so this takes a while.</span></li>
+    <li><b>Restart and take out the USB stick</b><span>If a blue "MOK" screen appears on the first start, choose Enroll MOK, Continue, Yes, type the password <code>universalblue</code>, then Reboot. This only happens once, on PCs with Secure Boot and an Nvidia card.</span></li>
+    <li><b>Sign in to Steam</b><span>RefluxOS starts into Steam once so you can sign in. After that the RefluxOS home screen takes over, with a short welcome that lets you pick your streaming apps.</span></li>
+  </ol>
+
+  <h2>Questions</h2>
+  <details><summary>Is it free?</summary><p>Yes. RefluxOS is free and its source is open on <a href="https://github.com/NoWayItsEd/RefluxOS">GitHub</a>.</p></details>
+  <details><summary>Do my Steam games work?</summary><p>Most do. RefluxOS is Linux underneath and runs Windows games through Steam's Proton. Some games with strict anti-cheat do not run on Linux. <a href="https://www.protondb.com/">ProtonDB</a> shows how each game does.</p></details>
+  <details><summary>Can I get to a normal desktop?</summary><p>Yes, there is a full desktop behind it. It asks for the owner's password first, so guests and kids stay on the console screen.</p></details>
+  <details><summary>How do updates work?</summary><p>Open the Update tile on the home screen. The new version is used from the next restart.</p></details>
+  <details><summary>How finished is it?</summary><p>It is a young project that changes every week, made for one living room and shared with friends. Expect rough edges, and try it first on a PC you can afford to wipe.</p></details>
+  <details><summary>What is it built on?</summary><p>On <a href="https://bazzite.gg/">Bazzite</a>, a gaming version of Fedora Linux. RefluxOS adds its own home screen, menus, look and setup on top. It is not affiliated with Bazzite, Fedora, Valve or any of the streaming services.</p></details>
+
+  <footer>RefluxOS · <a href="https://github.com/NoWayItsEd/RefluxOS">Source on GitHub</a> · <a href="https://github.com/NoWayItsEd/RefluxOS/releases/tag/installer">All downloads</a></footer>
+</main>
+</body>
+</html>
