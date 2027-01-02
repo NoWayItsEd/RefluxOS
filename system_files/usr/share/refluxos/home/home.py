@@ -229,7 +229,10 @@ class Home:
             games.append(tile)
         games += [self.game_tile(g) for g in found if g is not recent][:14]
         games.append(Tile("library", "All games", cover))
-        games.append(Tile("steam", "Steam Library", cover))
+        # Steam's own library stays one step away (Settings > More settings, or
+        # "Open in Steam" on a game's page), so Steam's screens show as little as possible.
+        if panels.load_config().get("steam_tile") is True:
+            games.append(Tile("steam", "Steam Library", cover))
         watch = [Tile("service", s["name"], (340, 190), service=s) for s in load_services()]
         small = (280, 110)
         system = [Tile("power", "Sleep", small, action="suspend"),
@@ -922,7 +925,7 @@ class Home:
         except OSError:
             pass
         name = launch["name"][:24]
-        text = name + " did not start. Try again."
+        text = name + " did not start. Steam may be asking something."
         try:
             if any(d["appid"] == launch["appid"] for d in steamdata.downloads()):
                 text = name + " is updating first. See Downloads."
