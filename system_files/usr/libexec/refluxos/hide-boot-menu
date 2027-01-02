@@ -4,13 +4,22 @@
 # previous RefluxOS version stays reachable.
 # To always show the menu instead:  sudo touch /etc/refluxos/show-boot-menu
 #                                   ujust configure-grub show
+#
+# The boot loader hides its menu only when two things are true: the setting
+# menu_auto_hide is on, and the start before this one was marked as good.
+# Fedora marks a start as good two minutes after someone signs in, which a
+# quick restart misses. So this marks it as good as soon as the system is up.
 [[ -e /etc/refluxos/show-boot-menu ]] && exit 0
 command -v grub2-editenv >/dev/null || exit 0
-[[ "$(grub2-editenv - list 2>/dev/null | sed -n 's/^menu_auto_hide=//p')" == "2" ]] && exit 0
+current="$(grub2-editenv - list 2>/dev/null)"
+grep -qx "menu_auto_hide=2" <<<"${current}" && grep -qx "boot_success=1" <<<"${current}" && exit 0
 was_ro=false
 if grep -q " /boot .* ro," /proc/mounts; then
     mount -o remount,rw /boot && was_ro=true
 fi
 grub2-editenv - set menu_auto_hide=2
+grub2-editenv - set boot_success=1
+grub2-editenv - unset boot_indeterminate
+grub2-editenv - list
 $was_ro && mount -o remount,ro /boot
 exit 0

@@ -1,10 +1,12 @@
 [Unit]
 Description=Hide the boot menu on normal starts
-After=local-fs.target
+After=local-fs.target display-manager.service
 
 [Service]
 Type=oneshot
+# A start that got as far as the sign-in screen counts as a good one.
+ExecStartPre=/usr/bin/sleep 10
 ExecStart=/usr/libexec/refluxos/hide-boot-menu
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=graphical.target
