@@ -1063,6 +1063,7 @@ class GamePanel:
         self.title = tile.name
         self.focus = 0
         self.shortcut = bool(tile.data.get("shortcut"))
+        self.missing = bool(tile.data.get("missing"))      # owned, not on this PC
         self.stats = None
         self.achievements = None
         self.art = {"hero": None, "logo": None}
@@ -1070,7 +1071,7 @@ class GamePanel:
         self.hint = "A  Choose        B  Back"
 
         def work():
-            if self.shortcut:
+            if self.shortcut or self.missing:
                 # Steam keeps no page, play time or uninstaller for these.
                 self.stats = {"minutes": -1, "last": tile.data.get("last", 0), "size": 0}
             else:
@@ -1086,6 +1087,8 @@ class GamePanel:
 
     @property
     def buttons(self):
+        if self.missing:
+            return [("install", "Install"), ("steam", "Open in Steam")]
         pinned = self.appid in favourites()
         buttons = [("play", "Play"),
                    ("favourite", "Remove from favourites" if pinned else "Add to favourites")]
@@ -1097,6 +1100,8 @@ class GamePanel:
         return buttons
 
     def facts(self):
+        if self.missing:
+            return ["Not installed"]
         if self.stats is None:
             return []
         return [text for text in (time_played(self.stats["minutes"]), last_played(self.stats["last"]),
@@ -1124,6 +1129,10 @@ class GamePanel:
             return True
         if action == "achievements":
             return AchievementsPanel(self.home, self)
+        if action == "install":
+            # Steam shows its own "where to install" question, then downloads.
+            self.home.open_steam("steam://install/" + self.appid)
+            return False
         if action == "steam":
             self.home.open_steam("steam://nav/games/details/" + self.appid)
         else:
@@ -1181,9 +1190,31 @@ class LibraryPanel:
     def games(self):
         if self.tiles is None:
             words = self.query.lower().split()
-            self.tiles = [self.home.game_tile(g) for g in self.home.all_games
+            # Installed games first, then the owned ones that can be downloaded.
+            games = list(self.home.all_games) + list(self.home.not_installed)
+            self.tiles = [self.home.game_tile(g) for g in games
                           if all(word in g["name"].lower() for word in words)]
+            self.seen_missing = len(self.home.not_installed)
+            self.fetch_art()
+        elif getattr(self, "seen_missing", 0) != len(self.home.not_installed) and not self.query:
+            self.tiles = None              # the list of downloadable games just arrived
+            return self.games()
         return self.tiles
+
+    def fetch_art(self):
+        """Covers for tiles that have none yet, a few at a time."""
+        tiles = [t for t in self.tiles if not t.data.get("art") and not t.data.get("shortcut")][:80]
+
+        def work():
+            for tile in tiles:
+                if self.tiles is None or tile not in self.tiles:
+                    return
+                path = steamdata.download_art(tile.data["appid"])
+                if path:
+                    tile.data["art"] = path
+                    tile.surface = None       # drawn again with its cover
+        if tiles:
+            background(work)
 
     def move(self, dx, dy):
         count = len(self.games())

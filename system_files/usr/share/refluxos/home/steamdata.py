@@ -600,3 +600,117 @@ def friend_status(steamid):
     if state == "offline":
         return 2, "Offline"
     return 3, ""
+
+
+# ---- games that are owned but not installed --------------------------------------
+
+NAMES_CACHE = os.path.expanduser("~/.cache/refluxos/names.json")
+
+
+def _owned_from_profile(steamid):
+    """Every owned game with its name, from the public games page of the profile.
+    Empty when the profile's game list is private."""
+    import html
+    import urllib.request
+    try:
+        request = urllib.request.Request(
+            "https://steamcommunity.com/profiles/%s/games?tab=all&xml=1" % steamid,
+            headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            page = response.read(8000000).decode("utf-8", "replace")
+    except Exception:
+        return {}
+    found = {}
+    for block in re.findall(r"<game>(.*?)</game>", page, re.S):
+        appid = re.search(r"<appID>(\d+)</appID>", block)
+        name = re.search(r"<name>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</name>", block, re.S)
+        if appid and name and name.group(1).strip():
+            found[appid.group(1)] = html.unescape(name.group(1).strip())
+    return found
+
+
+def _known_app_ids(account):
+    """Ids of apps Steam keeps library data for on this PC."""
+    ids = set()
+    cache = os.path.join(STEAM_ROOT, "appcache", "librarycache")
+    try:
+        ids.update(name for name in os.listdir(cache) if name.isdigit())
+        ids.update(name.split("_")[0] for name in os.listdir(cache) if name.split("_")[0].isdigit())
+    except OSError:
+        pass
+    try:
+        import profiles
+        path = os.path.join(STEAM_ROOT, "userdata", str(account), "config", "localconfig.vdf")
+        with open(path, encoding="utf-8", errors="replace") as f:
+            data = profiles.parse_vdf(f.read())
+
+        def walk(node):
+            for key, value in node.items():
+                if isinstance(value, dict):
+                    if key.lower() == "apps":
+                        ids.update(k for k, v in value.items() if k.isdigit() and isinstance(v, dict))
+                    walk(value)
+        walk(data)
+    except Exception:
+        pass
+    return ids
+
+
+def _store_name(appid):
+    """(name, is a game) from the Steam store, or None when it did not answer."""
+    import json
+    import urllib.request
+    try:
+        with urllib.request.urlopen(
+                "https://store.steampowered.com/api/appdetails?appids=%s&filters=basic" % appid,
+                timeout=8) as response:
+            entry = json.load(response).get(str(appid)) or {}
+    except Exception:
+        return None
+    data = entry.get("data") if entry.get("success") else None
+    if not isinstance(data, dict):
+        return "", False
+    return str(data.get("name") or ""), data.get("type") == "game"
+
+
+def owned_not_installed(steamid, account, lookups=40):
+    """Games of this account that are not on this PC: [{appid, name, art, missing}].
+
+    The full list comes from the profile's public games page. When that is
+    private, it falls back to the games Steam has library data for here and
+    asks the store for their names, a few at a time, remembering the answers."""
+    import json
+    installed = {g["appid"] for g in installed_games()} | NOT_GAMES
+    names = _owned_from_profile(steamid) if steamid else {}
+    if not names and account:
+        try:
+            with open(NAMES_CACHE, encoding="utf-8") as f:
+                cache = json.load(f)
+        except (OSError, ValueError):
+            cache = {}
+        changed = False
+        for appid in sorted(_known_app_ids(account) - installed, key=int):
+            if appid not in cache and lookups > 0:
+                lookups -= 1
+                answer = _store_name(appid)
+                if answer is None:
+                    break                  # no network, or asked too often: try next time
+                cache[appid] = {"name": answer[0], "game": answer[1]}
+                changed = True
+            entry = cache.get(appid)
+            if entry and entry.get("game") and entry.get("name"):
+                names[appid] = entry["name"]
+        if changed:
+            try:
+                os.makedirs(os.path.dirname(NAMES_CACHE), exist_ok=True)
+                with open(NAMES_CACHE, "w", encoding="utf-8") as f:
+                    json.dump(cache, f)
+            except OSError:
+                pass
+    found = []
+    for appid, name in names.items():
+        if appid in installed or name.lower().startswith(NOT_GAME_NAMES):
+            continue
+        found.append({"appid": appid, "name": name, "art": find_art(appid), "last": 0,
+                      "missing": True})
+    return sorted(found, key=lambda g: g["name"].lower())

@@ -186,8 +186,10 @@ class Home:
         self.sleeping = None      # when the sleep animation started
         self.sleep_frames = None
         signal.signal(signal.SIGUSR2, lambda *_: setattr(self, "sleep_asked", True))
+        self.not_installed = []   # owned games that can be downloaded, found in the background
         self.build_rows()
         self.art_ready = []
+        threading.Thread(target=self.find_not_installed, daemon=True).start()
         threading.Thread(target=self.fetch_missing_art, daemon=True).start()
 
     # ---- content ---------------------------------------------------------
@@ -253,7 +255,19 @@ class Home:
     def game_tile(self, g):
         return Tile("game", g["name"], self.cover, appid=g["appid"], art=g["art"],
                     gameid=g.get("gameid"), shortcut=bool(g.get("shortcut")),
-                    last=g.get("last", 0))
+                    last=g.get("last", 0), missing=bool(g.get("missing")))
+
+    def find_not_installed(self):
+        if os.environ.get("REFLUXOS_HOME_FAKE"):
+            self.not_installed = [{"appid": str(900 + i), "name": n, "art": None, "missing": True}
+                                  for i, n in enumerate(["Celeste", "Portal 2", "Terraria"])]
+            return
+        time.sleep(3)          # let Home appear first
+        try:
+            steamid = next((u["id"] for u in profiles.accounts() if u["current"]), None)
+            self.not_installed = steamdata.owned_not_installed(steamid, panels.current_account())
+        except Exception:
+            pass
 
     def service_names(self):
         return [s["name"] for s in load_services(everything=True)]
@@ -328,6 +342,22 @@ class Home:
         return lines[:4]
 
     def render_tile(self, tile):
+        surf = self.render_tile_picture(tile)
+        if tile.kind == "game" and tile.data.get("missing"):
+            # Owned but not on this PC: dimmed, with a label.
+            w, h = tile.size
+            shade = pygame.Surface((w, h), pygame.SRCALPHA)
+            shade.fill((8, 6, 16, 120))
+            surf.blit(shade, (0, 0))
+            label = self.f_small.render("Not installed", True, WHITE)
+            strip = pygame.Surface((w, 44), pygame.SRCALPHA)
+            strip.fill((8, 6, 16, 215))
+            surf.blit(strip, (0, h - 44))
+            surf.blit(label, ((w - label.get_width()) // 2, h - 37))
+            surf = round_corners(surf, 18)
+        return surf
+
+    def render_tile_picture(self, tile):
         w, h = tile.size
         surf = pygame.Surface((w, h), pygame.SRCALPHA)
         if tile.kind == "game" and tile.data.get("wide"):
@@ -859,6 +889,8 @@ class Home:
                 self.dialog = (tile.name + "?", tile.data["action"])
 
     def play(self, tile):
+        if tile.data.get("missing"):
+            return
         try:
             left = limits.remaining(limits.player())
         except Exception:
@@ -1024,8 +1056,8 @@ class Home:
         shade = pygame.Surface((W, H), pygame.SRCALPHA)
         shade.fill((8, 6, 16, 150))
         c.blit(shade, (0, 0))
-        c.blit(self.f_big.render(panel.title, True, WHITE), (90, 56))
         tiles = panel.games()
+        c.blit(self.f_big.render(panel.title, True, WHITE), (90, 56))
         count = self.f_label.render("%d game%s" % (len(tiles), "" if len(tiles) == 1 else "s"), True, MUTED)
         c.blit(count, (W - 90 - count.get_width(), 76))
         if not tiles:
