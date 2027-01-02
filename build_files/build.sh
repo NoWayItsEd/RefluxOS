@@ -80,6 +80,7 @@ systemctl --global enable refluxos-home-session.service
 systemctl --global enable refluxos-guide-button.service
 systemctl enable refluxos-home-shortcut.service
 systemctl enable refluxos-update.path
+systemctl enable refluxos-hide-boot-menu.service
 
 # Smaller updates: tell the tool that splits the image into download pieces
 # (chunkah) which files are RefluxOS's own and change often, so that a change

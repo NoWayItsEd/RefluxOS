@@ -1,0 +1,10 @@
+[Unit]
+Description=Hide the boot menu on normal starts
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/refluxos/hide-boot-menu
+
+[Install]
+WantedBy=multi-user.target

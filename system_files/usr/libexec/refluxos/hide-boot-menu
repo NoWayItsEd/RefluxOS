@@ -1,0 +1,16 @@
+#!/bin/bash
+# Hides the black and white boot menu on normal starts. It still appears after
+# a failed start, or when Shift or Esc is held while the PC starts, so the
+# previous RefluxOS version stays reachable.
+# To always show the menu instead:  sudo touch /etc/refluxos/show-boot-menu
+#                                   ujust configure-grub show
+[[ -e /etc/refluxos/show-boot-menu ]] && exit 0
+command -v grub2-editenv >/dev/null || exit 0
+[[ "$(grub2-editenv - list 2>/dev/null | sed -n 's/^menu_auto_hide=//p')" == "2" ]] && exit 0
+was_ro=false
+if grep -q " /boot .* ro," /proc/mounts; then
+    mount -o remount,rw /boot && was_ro=true
+fi
+grub2-editenv - set menu_auto_hide=2
+$was_ro && mount -o remount,ro /boot
+exit 0
