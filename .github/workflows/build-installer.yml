@@ -75,7 +75,9 @@ jobs:
                 mkdir -p /tmp/brand/usr/lib /tmp/brand/usr/share/anaconda/pixmaps
                 grep -vE "^(VARIANT|VARIANT_ID|NAME|PRETTY_NAME)=" /usr/lib/os-release > /tmp/brand/usr/lib/os-release
                 printf "NAME=\"RefluxOS\"\nPRETTY_NAME=\"RefluxOS\"\n" >> /tmp/brand/usr/lib/os-release
-                cp /work/installer/branding/sidebar-logo.png /tmp/brand/usr/share/anaconda/pixmaps/
+                cp /work/installer/branding/sidebar-logo.png /work/installer/branding/sidebar-bg.png /tmp/brand/usr/share/anaconda/pixmaps/
+                # This installer version takes the name on its screens from /.buildstamp.
+                printf "[Main]\nProduct=RefluxOS\nVersion=%s\nBugURL=https://github.com/NoWayItsEd/RefluxOS/issues\nIsFinal=True\nUUID=%s.x86_64\nVariant=Everything\n" "${VERSION}" "$(date +%Y%m%d%H%M)" > /tmp/brand/.buildstamp
                 (cd /tmp/brand && find . | cpio -c -o | gzip -9 > /tmp/refluxos-updates.img)
                 EXTRA+=(--updates /tmp/refluxos-updates.img)
               fi
