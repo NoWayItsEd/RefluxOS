@@ -1,0 +1,12 @@
+[Unit]
+Description=Keep Steam's developer port off the network
+Before=network-pre.target display-manager.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/refluxos/close-steam-port
+
+[Install]
+WantedBy=multi-user.target

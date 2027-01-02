@@ -9,6 +9,7 @@ import time
 
 import limits
 import profiles
+import steamctl
 import steamdata
 import theme
 
@@ -1064,6 +1065,8 @@ class GamePanel:
         self.focus = 0
         self.shortcut = bool(tile.data.get("shortcut"))
         self.missing = bool(tile.data.get("missing"))      # owned, not on this PC
+        self.sure = False          # Uninstall was pressed once and waits for a second press
+        self.busy = ""             # what is being done for this game right now
         self.stats = None
         self.achievements = None
         self.art = {"hero": None, "logo": None}
@@ -1088,7 +1091,7 @@ class GamePanel:
     @property
     def buttons(self):
         if self.missing:
-            return [("install", "Install"), ("steam", "Open in Steam")]
+            return [("install", self.busy or "Install"), ("steam", "Open in Steam")]
         pinned = self.appid in favourites()
         buttons = [("play", "Play"),
                    ("favourite", "Remove from favourites" if pinned else "Add to favourites")]
@@ -1096,7 +1099,9 @@ class GamePanel:
             done = sum(1 for a in self.achievements if a["done"])
             buttons.append(("achievements", "Achievements   %d of %d" % (done, len(self.achievements))))
         if not self.shortcut:
-            buttons += [("steam", "Open in Steam"), ("uninstall", "Uninstall")]
+            buttons += [("steam", "Open in Steam"),
+                        ("uninstall", self.busy or ("Press A again to uninstall" if self.sure
+                                                    else "Uninstall"))]
         return buttons
 
     def facts(self):
@@ -1108,12 +1113,35 @@ class GamePanel:
                                   disk_size(self.stats["size"])) if text]
 
     def move(self, dx, dy):
+        self.sure = False
         if dy:
             self.focus = max(0, min(len(self.buttons) - 1, self.focus + dy))
+
+    def through_channel(self, doing, command, done, fallback):
+        """Give Steam the command directly. If that does not work, show Steam's
+        own screen for it, as before."""
+        self.busy = doing
+        home, panel = self.home, self
+
+        def work():
+            worked = False
+            try:
+                worked = command(self.appid)
+            except Exception:
+                pass
+            panel.busy = ""
+            if worked:
+                home.toast = (done[:60], time.time() + 6)
+                home.refresh_soon = time.time() + 6
+            elif home.panel is panel:
+                home.open_steam(fallback + self.appid)
+        background(work)
 
     def select(self):
         self.focus = min(self.focus, len(self.buttons) - 1)
         action = self.buttons[self.focus][0]
+        if self.busy:
+            return True
         if action == "play":
             self.home.panel = None
             self.home.play(self.tile)
@@ -1130,9 +1158,19 @@ class GamePanel:
         if action == "achievements":
             return AchievementsPanel(self.home, self)
         if action == "install":
-            # Steam shows its own "where to install" question, then downloads.
-            self.home.open_steam("steam://install/" + self.appid)
-            return False
+            # Straight to the default drive. Without the channel, Steam shows its
+            # own "where to install" question.
+            self.through_channel("Starting the download", steamctl.install,
+                                 "Downloading " + self.title[:36], "steam://install/")
+            return True
+        if action == "uninstall":
+            if not self.sure:
+                self.sure = True
+                return True
+            self.sure = False
+            self.through_channel("Uninstalling", steamctl.uninstall,
+                                 self.title[:36] + " was uninstalled", "steam://uninstall/")
+            return True
         if action == "steam":
             self.home.open_steam("steam://nav/games/details/" + self.appid)
         else:
@@ -1263,6 +1301,13 @@ class FriendsPanel(ListPanel):
 
         def work():
             import concurrent.futures
+            try:
+                direct = steamctl.friends() if steamctl.wanted() else None
+            except Exception:
+                direct = None
+            if direct:
+                self.people = direct       # Steam's own list, with live status
+                return
             account = current_account()
             people = steamdata.friends(account)[:60] if account else []
             for person in people:

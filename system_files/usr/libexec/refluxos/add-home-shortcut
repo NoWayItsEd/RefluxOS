@@ -4,5 +4,7 @@ for home in /var/home/*; do
     user="$(stat -c %U "$home" 2>/dev/null)" || continue
     [[ -d "$home/.local/share/Steam/userdata" ]] || continue
     runuser -u "$user" -- env HOME="$home" /usr/bin/python3 /usr/share/refluxos/home/steamdata.py || true
+    # Lets RefluxOS Home give Steam commands directly (see steamctl.py).
+    runuser -u "$user" -- env HOME="$home" /usr/bin/python3 /usr/share/refluxos/home/steamctl.py || true
 done
 exit 0

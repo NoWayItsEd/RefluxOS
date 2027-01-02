@@ -1,0 +1,17 @@
+#!/bin/bash
+# Steam's developer port (8080), which RefluxOS Home uses to give Steam
+# commands, must only answer on this PC itself. This drops anything that
+# reaches it from the network, whatever the firewall is set to.
+# To allow it anyway:  sudo touch /etc/refluxos/open-steam-port
+command -v nft >/dev/null || exit 0
+nft delete table inet refluxos 2>/dev/null
+[[ -e /etc/refluxos/open-steam-port ]] && exit 0
+nft -f - <<'RULES'
+table inet refluxos {
+    chain input {
+        type filter hook input priority -10; policy accept;
+        iifname != "lo" tcp dport 8080 drop
+    }
+}
+RULES
+exit 0

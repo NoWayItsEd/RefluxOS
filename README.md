@@ -134,3 +134,7 @@ RefluxOS directly, downloading it during installation:
 ## Website
 
 `docs/` is a small site for friends with the downloads and the setup steps, served by GitHub Pages.
+
+## Running Steam from Home
+
+`steamctl.py` gives Steam commands through its developer port (8080 on this PC only), so installing, uninstalling, the friends list and the list of owned games work inside Home without Steam's screens. If the port does not answer, Home falls back to opening Steam's own screen. `refluxos-steam-port.service` drops anything that reaches the port from the network. Turn the channel off with `"steam_channel": false` in `~/.config/refluxos/home.json`.

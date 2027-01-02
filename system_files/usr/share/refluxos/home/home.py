@@ -22,6 +22,7 @@ import limits  # noqa: E402
 import padinput  # noqa: E402
 import panels  # noqa: E402
 import profiles  # noqa: E402
+import steamctl  # noqa: E402
 import steamdata  # noqa: E402
 import theme  # noqa: E402
 
@@ -187,6 +188,7 @@ class Home:
         self.sleep_frames = None
         signal.signal(signal.SIGUSR2, lambda *_: setattr(self, "sleep_asked", True))
         self.not_installed = []   # owned games that can be downloaded, found in the background
+        self.refresh_soon = None  # when to read the game list again (after an install or uninstall)
         self.build_rows()
         self.art_ready = []
         threading.Thread(target=self.find_not_installed, daemon=True).start()
@@ -266,6 +268,20 @@ class Home:
                                   for i, n in enumerate(["Celeste", "Portal 2", "Terraria"])]
             return
         time.sleep(3)          # let Home appear first
+        everything = panels.load_config().get("all_downloads") is True
+        try:
+            # Steam's own list is complete and already carries the ratings.
+            games = steamctl.library() if steamctl.wanted() else None
+            if games:
+                self.not_installed = sorted(
+                    [{"appid": g["appid"], "name": g["name"], "art": steamdata.find_art(g["appid"]),
+                      "last": 0, "missing": True} for g in games
+                     if not g["installed"] and (everything or g["rating"] in steamdata.COMPAT_GOOD)
+                     and g["appid"] not in steamdata.NOT_GAMES],
+                    key=lambda g: g["name"].lower())
+                return
+        except Exception:
+            pass
         try:
             steamid = next((u["id"] for u in profiles.accounts() if u["current"]), None)
             owned = steamdata.owned_not_installed(steamid, panels.current_account())
@@ -1464,6 +1480,11 @@ class Home:
                 self.start_sleep()
             if self.sleeping:
                 self.sleep_tick(now)
+                dirty = True
+            if self.refresh_soon and now > self.refresh_soon:
+                self.refresh_soon = None
+                self.reload()
+                threading.Thread(target=self.find_not_installed, daemon=True).start()
                 dirty = True
             if self.launch:
                 if self.launch_finished(now):
