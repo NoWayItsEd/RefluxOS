@@ -33,6 +33,7 @@ HOME_APP = os.path.join(RUNTIME, "refluxos-home.app")
 STAY_FLAG = os.path.join(RUNTIME, "refluxos-stay-in-steam")
 INPUT_FIFO = os.path.join(RUNTIME, "refluxos-home.input")
 FPS_FLAG = os.path.join(RUNTIME, "refluxos-fps-shown")
+KICK_FILE = os.path.join(RUNTIME, "refluxos-home.kick")
 ME = os.getuid()
 
 EV_SYN, EV_KEY, EV_ABS, EV_FF = 0, 1, 3, 0x15
@@ -295,7 +296,9 @@ def home_pid():
     try:
         with open(HOME_PID) as f:
             pid = int(f.read().strip())
-        os.kill(pid, 0)
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            if b"home.py" not in f.read():
+                return None      # a leftover note from a Home that is gone
         return pid
     except (OSError, ValueError):
         return None
@@ -394,9 +397,14 @@ class Service:
                      ("Keyboard", "keyboard"), ("Quit game", "quit"), ("Steam menu", "steam"),
                      ("Sleep", "sleep")]
         else:
-            # On Steam's own screens: go straight back to RefluxOS Home.
+            # On Steam's own screens: go straight back to RefluxOS Home,
+            # whatever was keeping it away.
             try:
                 os.remove(STAY_FLAG)
+            except OSError:
+                pass
+            try:
+                open(KICK_FILE, "w").close()
             except OSError:
                 pass
             return

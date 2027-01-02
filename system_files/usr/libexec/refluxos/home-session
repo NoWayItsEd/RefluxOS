@@ -20,6 +20,8 @@ STAY_FLAG = os.path.join(RUNTIME, "refluxos-stay-in-steam")
 LAUNCH_FLAG = os.path.join(RUNTIME, "refluxos-launching")
 GUIDE_FLAG = os.path.expanduser("~/.config/refluxos/guide-button-off")   # on unless this exists
 LEGACY_FLAG = os.path.join(RUNTIME, "refluxos-home.legacy")
+APP_FLAG = os.path.join(RUNTIME, "refluxos-home.app")      # exists while a streaming app is open
+KICK_FILE = os.path.join(RUNTIME, "refluxos-home.kick")    # "show Home now" (Xbox button, app closed)
 ME = os.getuid()
 SPLASH_AFTER = 6    # seconds after Steam's interface starts
 HOME_AFTER = 8
@@ -132,6 +134,7 @@ def main():
     watch = None             # tells which app gamescope shows
     game_was_in_front = False
     cover = None             # loading screen shown while a game closes
+    ran_app = False          # the Home process that just ran was showing a streaming app
     while True:
         time.sleep(0.25)
         procs = processes()
@@ -164,9 +167,21 @@ def main():
                 cover = None
         game_was_in_front = game_in_front
         notifier.look(now)
+        if os.path.exists(KICK_FILE):
+            # Someone asked for Home: forget everything that holds it back.
+            for flag in (KICK_FILE, STAY_FLAG, LAUNCH_FLAG):
+                try:
+                    os.remove(flag)
+                except OSError:
+                    pass
+            failures = 0
+            next_try = 0
+            launched_at = None
         if home_running():
             notifier.deliver()
             home_since = home_since or now
+            if os.path.exists(APP_FLAG):
+                ran_app = True
             next_try = 0         # it came up, so a later restart need not wait
             if launched_at and now - launched_at > 20:
                 failures = 0
@@ -175,11 +190,20 @@ def main():
         if home_since:
             # Home just closed. Closing within a few seconds of starting,
             # several times in a row, means it is crashing: stop restarting it.
-            if now - home_since < 4:
+            if now - home_since < 4 and not ran_app:
                 failures += 1
             else:
                 failures = 0
             home_since = None
+            if ran_app:
+                # A streaming app closed, maybe killed by Steam without a chance
+                # to tidy up: clear what it left so Home comes back right away.
+                for flag in (APP_FLAG, LAUNCH_FLAG, STAY_FLAG, PID_FILE):
+                    try:
+                        os.remove(flag)
+                    except OSError:
+                        pass
+            ran_app = False
         game_running = any(name == "reaper" and "SteamLaunch" in cmd for _, name, cmd in procs)
         if game_running:
             # A game was started, so come back to Home when it closes.

@@ -44,6 +44,7 @@ APP_FLAG = os.path.join(RUNTIME, "refluxos-home.app")   # exists while a streami
 REQUEST_FILE = os.path.join(RUNTIME, "refluxos-app.request")   # streaming app to open
 INPUT_FIFO = os.path.join(RUNTIME, "refluxos-home.input")       # controller input from the filter
 GUIDE_FLAG = os.path.expanduser("~/.config/refluxos/guide-button-off")   # on unless this exists
+KICK_FILE = os.path.join(RUNTIME, "refluxos-home.kick")    # asks the session to show Home now
 TOAST_FILE = os.path.join(RUNTIME, "refluxos-toast")   # a note for Home to show
 LEGACY_FLAG = os.path.join(RUNTIME, "refluxos-home.legacy")   # session asked for the old full-screen Home
 APPIMAGE = "/usr/share/refluxos/apps/StreamingServiceLauncher.AppImage"
@@ -1378,6 +1379,11 @@ def main():
             pass
     with open(PID_FILE, "w") as f:
         f.write(str(os.getpid()))
+
+    def stop(*_):
+        raise SystemExit(0)       # so the tidying up below still runs
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGHUP, stop)
     try:
         if request:
             home.open_controllers()
@@ -1403,6 +1409,18 @@ def main():
                 os.remove(PID_FILE)
         except OSError:
             pass
+        if request:
+            # A streaming app just closed: nothing may keep Home from coming
+            # back, and the session should bring it back at once.
+            for flag in (LAUNCH_FLAG, STAY_FLAG):
+                try:
+                    os.remove(flag)
+                except OSError:
+                    pass
+            try:
+                open(KICK_FILE, "w").close()
+            except OSError:
+                pass
         pygame.quit()
 
 
