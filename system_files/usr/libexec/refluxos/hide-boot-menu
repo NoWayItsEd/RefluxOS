@@ -11,8 +11,20 @@
 # quick restart misses. So this marks it as good as soon as the system is up.
 [[ -e /etc/refluxos/show-boot-menu ]] && exit 0
 command -v grub2-editenv >/dev/null || exit 0
+# Some installs have a fixed boot menu that ignores those settings and always
+# shows for a second. The boot loader reads custom.cfg last, so a hidden menu
+# is also asked for there. Esc or Shift still opens the menu.
+CUSTOM=/boot/grub2/custom.cfg
+MARK="# RefluxOS: hide the boot menu"
+custom_done=false
+if [[ ! -d /boot/grub2 ]] || grep -qxF "${MARK}" "${CUSTOM}" 2>/dev/null; then
+    custom_done=true
+elif [[ -s "${CUSTOM}" ]]; then
+    custom_done=true          # someone's own file: leave it alone
+fi
 current="$(grub2-editenv - list 2>/dev/null)"
-grep -qx "menu_auto_hide=2" <<<"${current}" && grep -qx "boot_success=1" <<<"${current}" && exit 0
+grep -qx "menu_auto_hide=2" <<<"${current}" && grep -qx "boot_success=1" <<<"${current}" \
+    && $custom_done && exit 0
 was_ro=false
 if grep -q " /boot .* ro," /proc/mounts; then
     mount -o remount,rw /boot && was_ro=true
@@ -21,5 +33,8 @@ grub2-editenv - set menu_auto_hide=2
 grub2-editenv - set boot_success=1
 grub2-editenv - unset boot_indeterminate
 grub2-editenv - list
+if ! $custom_done; then
+    printf '%s\nset timeout_style=hidden\nset timeout=1\n' "${MARK}" > "${CUSTOM}"
+fi
 $was_ro && mount -o remount,ro /boot
 exit 0
