@@ -6,6 +6,7 @@ together (see branding/make-sleep-sheet.sh). The window closes by itself a few
 seconds later by the wall clock, which is at once after waking up.
 """
 import os
+import subprocess
 import sys
 import time
 
@@ -38,7 +39,17 @@ def main():
         pass
     start = time.time()
     clock = pygame.time.Clock()
+    asleep = False
     while time.time() - start < 6:
+        if not asleep and time.time() - start > SECONDS + 0.1:
+            # The animation is over: leave the note for sleep-now and sleep.
+            asleep = True
+            try:
+                open(os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp",
+                                  "refluxos-sleep-done"), "w").close()
+            except OSError:
+                pass
+            subprocess.Popen(["systemctl", "suspend"])
         pygame.event.pump()
         screen.fill((0, 0, 0))
         index = int((time.time() - start) / SECONDS * len(frames)) if frames else 0

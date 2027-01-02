@@ -161,6 +161,10 @@ class Home:
         self.fifo = None
         self.leave_app = False   # set by SIGUSR1 (Back to Home in the Xbox-button menu)
         signal.signal(signal.SIGUSR1, lambda *_: setattr(self, "leave_app", True))
+        self.sleep_asked = False  # set by SIGUSR2 (Sleep in the Xbox-button menu)
+        self.sleeping = None      # when the sleep animation started
+        self.sleep_frames = None
+        signal.signal(signal.SIGUSR2, lambda *_: setattr(self, "sleep_asked", True))
         self.build_rows()
         self.art_ready = []
         threading.Thread(target=self.fetch_missing_art, daemon=True).start()
@@ -304,8 +308,11 @@ class Home:
 
     def draw(self):
         c = self.canvas
-        if self.launch:
-            self.draw_launch()
+        if self.sleeping or self.launch:
+            if self.sleeping:
+                self.draw_sleep()
+            else:
+                self.draw_launch()
             if self.screen.get_size() == (W, H):
                 self.screen.blit(c, (0, 0))
             else:
@@ -637,7 +644,7 @@ class Home:
             return ""
 
     def move(self, dx, dy):
-        if self.launch:
+        if self.launch or self.sleeping:
             return
         if self.panel:
             self.panel.move(dx, dy)
@@ -679,7 +686,7 @@ class Home:
         self.quit_at = time.time() + (0.1 if self.overlay else 1.5)
 
     def select(self):
-        if self.launch:
+        if self.launch or self.sleeping:
             return
         if self.panel:
             result = self.panel.select()
@@ -724,9 +731,49 @@ class Home:
                 self.panel = panels.SettingsPanel(self)
         elif tile.kind == "power":
             if tile.data["action"] == "suspend":
-                subprocess.Popen(["/usr/libexec/refluxos/sleep-now"])
+                self.start_sleep()
             else:
                 self.dialog = (tile.name + "?", tile.data["action"])
+
+    def start_sleep(self):
+        """Play the sleep animation in this window, then put the PC to sleep."""
+        if self.sleeping:
+            return
+        if self.sleep_frames is None:
+            self.sleep_frames = []
+            try:
+                sheet = pygame.image.load("/usr/share/refluxos/animations/sleep-sheet.jpg").convert()
+                for i in range(30):
+                    frame = sheet.subsurface(((i % 6) * 450, (i // 6) * 450, 450, 450))
+                    self.sleep_frames.append(pygame.transform.smoothscale(frame, (594, 594)))
+            except (pygame.error, OSError, ValueError):
+                pass
+        self.panel = None
+        self.dialog = None
+        self.sleeping = {"since": time.time(), "asleep": False}
+
+    def draw_sleep(self):
+        c = self.canvas
+        c.fill((0, 0, 0))
+        passed = time.time() - self.sleeping["since"]
+        frames = self.sleep_frames or []
+        index = int(passed * len(frames))
+        if index < len(frames):
+            c.blit(frames[index], ((W - 594) // 2, (H - 594) // 2))
+
+    def sleep_tick(self, now):
+        """Sleeps once the animation is over; back to Home after waking up."""
+        passed = now - self.sleeping["since"]
+        if not self.sleeping["asleep"] and passed > 1.1:
+            self.sleeping["asleep"] = True
+            try:
+                open(os.path.join(RUNTIME, "refluxos-sleep-done"), "w").close()
+            except OSError:
+                pass
+            subprocess.Popen(["systemctl", "suspend"])
+        # The clock jumps ahead while the PC sleeps, so this is just after waking.
+        if passed > 6:
+            self.sleeping = None
 
     def start_launch_screen(self, tile):
         """Fill the screen with the game's own artwork until the game is in front."""
@@ -804,6 +851,8 @@ class Home:
             pygame.draw.circle(c, color, (W // 2 + (i - 1) * 36, H - 150), 9)
 
     def back(self):
+        if self.sleeping:
+            return
         if self.launch:
             # A way out if the game never shows up.
             self.quit_at = time.time()
@@ -1024,6 +1073,12 @@ class Home:
                 dirty = True
             if self.quit_at and now >= self.quit_at:
                 return
+            if self.sleep_asked:
+                self.sleep_asked = False
+                self.start_sleep()
+            if self.sleeping:
+                self.sleep_tick(now)
+                dirty = True
             if self.launch:
                 if self.launch_finished(now):
                     return
