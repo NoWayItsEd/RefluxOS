@@ -16,6 +16,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import splash  # noqa: E402  (for mark_as_overlay)
 
+import re  # noqa: E402
+import subprocess  # noqa: E402
+
 BG = (16, 14, 26)
 CARD = (34, 30, 52)
 PURPLE = (150, 84, 255)
@@ -23,6 +26,20 @@ PINK = (238, 86, 196)
 WHITE = (245, 242, 250)
 MUTED = (160, 152, 180)
 IDLE_SECONDS = 20
+
+
+def volume(change=None):
+    """The sound volume in percent, after an optional change such as "5%+"."""
+    try:
+        if change:
+            subprocess.run(["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", change],
+                           capture_output=True, timeout=3)
+        out = subprocess.run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"],
+                             capture_output=True, text=True, timeout=3).stdout
+        match = re.search(r"([0-9.]+)", out)
+        return int(round(float(match.group(1)) * 100)) if match else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
 
 
 def main():
@@ -68,6 +85,10 @@ def main():
         os.set_blocking(sys.stdin.fileno(), False)
         selector.register(sys.stdin.fileno(), selectors.EVENT_READ)
     focus, choice, last_input = 0, None, time.time()
+    # An item called "Volume" is changed in place with left and right.
+    level = volume() if "Volume" in items else None
+    if shot and "Volume" in items:
+        level = 60
     clock = pygame.time.Clock()
     dirty = True
     while choice is None:
@@ -87,6 +108,10 @@ def main():
                         focus = (focus - 1) % len(items)
                     elif char == "d":
                         focus = (focus + 1) % len(items)
+                    elif char in "lr" and items[focus] == "Volume":
+                        level = volume("5%+" if char == "r" else "5%-")
+                    elif char == "a" and items[focus] == "Volume":
+                        pass
                     elif char == "a":
                         choice = focus
                     elif char == "b":
@@ -121,6 +146,11 @@ def main():
                     screen.blit(bar, rect)
                 text = f_item.render(label, True, WHITE if i == focus else MUTED)
                 screen.blit(text, (rect.x + int(24 * u), rect.centery - text.get_height() // 2))
+                if label == "Volume" and level is not None:
+                    value = f_item.render("◀  %d%%  ▶" % level if i == focus else "%d%%" % level,
+                                          True, WHITE if i == focus else MUTED)
+                    screen.blit(value, (rect.right - int(24 * u) - value.get_width(),
+                                        rect.centery - value.get_height() // 2))
             hint = f_hint.render("A  Select     B  Close     Hold Xbox button: Steam", True, MUTED)
             screen.blit(hint, (panel.centerx - hint.get_width() // 2, panel.bottom - int(54 * u)))
             pygame.display.flip()

@@ -32,10 +32,12 @@ HOME_PID = os.path.join(RUNTIME, "refluxos-home.pid")
 HOME_APP = os.path.join(RUNTIME, "refluxos-home.app")
 STAY_FLAG = os.path.join(RUNTIME, "refluxos-stay-in-steam")
 INPUT_FIFO = os.path.join(RUNTIME, "refluxos-home.input")
+FPS_FLAG = os.path.join(RUNTIME, "refluxos-fps-shown")
 ME = os.getuid()
 
 EV_SYN, EV_KEY, EV_ABS, EV_FF = 0, 1, 3, 0x15
 BTN_SOUTH, BTN_EAST, BTN_MODE = 0x130, 0x131, 0x13C
+BTN_NORTH, BTN_WEST = 0x133, 0x134
 ABS_X, ABS_Y, ABS_HAT0X, ABS_HAT0Y = 0, 1, 0x10, 0x11
 KEY_MAX, ABS_MAX = 0x2FF, 0x3F
 EVENT = struct.Struct("llHHi")
@@ -382,13 +384,15 @@ class Service:
     def open_menu(self, procs):
         home = home_pid()
         if home and os.path.exists(HOME_APP):
-            items = [("Resume", "resume"), ("Keyboard", "keyboard"),
+            items = [("Resume", "resume"), ("Volume", "volume"), ("Keyboard", "keyboard"),
                      ("Back to Home", "home"), ("Steam menu", "steam"), ("Sleep", "sleep")]
         elif home:
             items = [("Close", "resume"), ("Steam menu", "steam"), ("Sleep", "sleep")]
         elif game_reapers(procs):
-            items = [("Resume", "resume"), ("Keyboard", "keyboard"),
-                     ("Quit game", "quit"), ("Steam menu", "steam"), ("Sleep", "sleep")]
+            fps = "Hide frame rate" if os.path.exists(FPS_FLAG) else "Show frame rate"
+            items = [("Resume", "resume"), ("Volume", "volume"), (fps, "fps"),
+                     ("Keyboard", "keyboard"), ("Quit game", "quit"), ("Steam menu", "steam"),
+                     ("Sleep", "sleep")]
         else:
             # On Steam's own screens: go straight back to RefluxOS Home.
             try:
@@ -470,6 +474,32 @@ class Service:
                 pad.emit(EV_SYN, 0, 0)
         elif action == "sleep":
             subprocess.Popen(["/usr/libexec/refluxos/sleep-now"], env=steam_env(procs))
+        elif action == "fps":
+            self.toggle_fps(steam_env(procs))
+
+    def toggle_fps(self, env):
+        """Show or hide the frame rate counter that gamescope draws over games.
+
+        Steam keeps the counter's settings in the file named by
+        MANGOHUD_CONFIGFILE; the counter re-reads it whenever it changes.
+        """
+        path = env.get("MANGOHUD_CONFIGFILE")
+        if not path:
+            return
+        show = not os.path.exists(FPS_FLAG)
+        try:
+            with open(path, "w") as f:
+                if show:
+                    f.write("fps_only\nfps=1\nframe_timing=0\ncpu_stats=0\ngpu_stats=0\n"
+                            "legacy_layout=0\nposition=top-right\n")
+                else:
+                    f.write("no_display\n")
+            if show:
+                open(FPS_FLAG, "w").close()
+            else:
+                os.remove(FPS_FLAG)
+        except OSError:
+            pass
 
     # ---- home mode ---------------------------------------------------------
 
@@ -515,6 +545,8 @@ class Service:
                 self.home_send("a")
             elif code == BTN_EAST:
                 self.home_send("b")
+            elif code in (BTN_NORTH, BTN_WEST):      # X or Y: details of the game in focus
+                self.home_send("x")
             return
         if kind != EV_ABS or code not in (ABS_X, ABS_Y, ABS_HAT0X, ABS_HAT0Y):
             return
@@ -565,6 +597,8 @@ class Service:
                     self.menu_send("b")
             elif kind == EV_ABS and code == ABS_HAT0Y and value:
                 self.menu_send("d" if value > 0 else "u")
+            elif kind == EV_ABS and code == ABS_HAT0X and value:
+                self.menu_send("r" if value > 0 else "l")
             elif kind == EV_ABS and code == ABS_Y and code in pad.absinfo:
                 _, low, high, _, _, _ = pad.absinfo[code]
                 pos = (value - low) / float(high - low or 1) * 2 - 1

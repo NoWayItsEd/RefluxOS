@@ -95,6 +95,16 @@ offers a restart, and a Settings tile for volume, sound output, Wi-Fi,
 Bluetooth pairing and profile PINs. The top right corner shows the network and
 the battery of wireless controllers.
 
+## Game page, downloads and sounds
+
+Press X on a game tile for its page: artwork, play time, last played, size,
+and Play, Open in Steam and Uninstall. The System row has Store, Downloads and
+Friends tiles; Store and Friends open Steam's own screens. Home plays small
+menu sounds (Settings, Menu sounds) and shows a note when a download finishes
+or a controller battery is low. The Xbox button menu in a game has Volume
+(left and right on the D-pad) and a frame rate counter. The sounds and the
+startup chime are made by `branding/make-sounds.py`.
+
 ## Profiles
 
 Every Steam account that has signed in on the PC (Steam menu, Power, Switch

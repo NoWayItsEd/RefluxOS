@@ -290,3 +290,69 @@ if __name__ == "__main__":
             print("%s: %s" % (user_dir, "added" if changed else "already there"))
         except Exception as err:  # never block the boot over this
             print("%s: failed: %s" % (user_dir, err))
+
+
+# ---- game details and downloads ----------------------------------------------
+
+def _manifests():
+    for folder in library_folders():
+        for manifest in glob.glob(os.path.join(folder, "steamapps", "appmanifest_*.acf")):
+            try:
+                with open(manifest, encoding="utf-8", errors="replace") as f:
+                    yield f.read()
+            except OSError:
+                continue
+
+
+def _number(text, key):
+    try:
+        return int(text_vdf_value(text, key) or 0)
+    except ValueError:
+        return 0
+
+
+def game_stats(appid):
+    """Play time (minutes), last played (unix time) and size on disk (bytes)."""
+    stats = {"minutes": 0, "last": 0, "size": 0}
+    for text in _manifests():
+        if text_vdf_value(text, "appid") == appid:
+            stats["last"] = _number(text, "LastPlayed")
+            stats["size"] = _number(text, "SizeOnDisk")
+            break
+    # Play time is kept per Steam account; take the account used last.
+    configs = glob.glob(os.path.join(STEAM_ROOT, "userdata", "*", "config", "localconfig.vdf"))
+    configs.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    for config in configs[:1]:
+        try:
+            with open(config, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            continue
+        # The game's block under "apps": "<appid>" { ... "Playtime" "123" ... }
+        for match in re.finditer(r'"%s"\s*\{([^{}]*)\}' % re.escape(appid), text):
+            block = match.group(1)
+            if '"Playtime"' in block or '"LastPlayed"' in block:
+                stats["minutes"] = _number(block, "Playtime")
+                stats["last"] = max(stats["last"], _number(block, "LastPlayed"))
+                break
+    return stats
+
+
+def downloads():
+    """Games being downloaded or updated: [{appid, name, percent, done}]."""
+    found = []
+    for text in _manifests():
+        appid = text_vdf_value(text, "appid")
+        name = text_vdf_value(text, "name")
+        if not appid or not name or appid in NOT_GAMES or name.lower().startswith(NOT_GAME_NAMES):
+            continue
+        flags = _number(text, "StateFlags")
+        total = _number(text, "BytesToDownload")
+        got = _number(text, "BytesDownloaded")
+        staged_total = _number(text, "BytesToStage")
+        if flags == 4 and (total == 0 or got >= total):
+            continue
+        percent = int(got * 100 / total) if total else 0
+        found.append({"appid": appid, "name": name, "percent": min(percent, 100),
+                      "waiting": total == 0 and staged_total == 0})
+    return sorted(found, key=lambda d: d["name"].lower())

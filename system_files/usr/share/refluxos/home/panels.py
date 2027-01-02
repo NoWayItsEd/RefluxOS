@@ -8,6 +8,7 @@ import threading
 import time
 
 import profiles
+import steamdata
 
 CONFIG = os.path.expanduser("~/.config/refluxos/home.json")
 WELCOME_DONE = os.path.expanduser("~/.config/refluxos/welcome-done")
@@ -160,6 +161,7 @@ class SettingsPanel:
             rows.append(("output", "Sound output", label[:34]))
         rows.append(("wifi", "Wi-Fi", self.wifi))
         rows.append(("bluetooth", "Bluetooth", self.bluetooth))
+        rows.append(("sounds", "Menu sounds", "Off" if load_config().get("sounds") is False else "On"))
         rows.append(("apps", "Streaming apps", "Choose"))
         rows.append(("background", "Background", "Choose"))
         rows.append(("shots", "Screenshots", "View"))
@@ -201,6 +203,9 @@ class SettingsPanel:
             return BluetoothPanel(self.home)
         elif kind == "pins":
             return PinPanel(self.home)
+        elif kind == "sounds":
+            save_config(sounds=load_config().get("sounds") is False)
+            self.home.load_sounds()
         elif kind == "apps":
             return AppsPanel(self.home)
         elif kind == "background":
@@ -889,4 +894,125 @@ class WelcomePanel:
         if self.step == 0:
             return self
         self.finish()
+        return None
+
+
+# ---- game page ----------------------------------------------------------------
+
+def time_played(minutes):
+    if minutes <= 0:
+        return "Not played yet"
+    if minutes < 60:
+        return "%d minutes played" % minutes
+    hours = minutes / 60.0
+    return ("%.1f hours played" % hours) if hours < 100 else ("%d hours played" % hours)
+
+
+def last_played(when):
+    if when <= 0:
+        return ""
+    days = int((time.time() - when) // 86400)
+    if days <= 0:
+        return "Last played today"
+    if days == 1:
+        return "Last played yesterday"
+    if days < 60:
+        return "Last played %d days ago" % days
+    return "Last played " + time.strftime("%B %Y", time.localtime(when))
+
+
+def disk_size(size):
+    if size <= 0:
+        return ""
+    return "%.1f GB on disk" % (size / 1e9) if size >= 1e9 else "%d MB on disk" % (size / 1e6)
+
+
+class GamePanel:
+    """One game: its artwork, how much it was played, and what to do with it."""
+    animated = True
+    game_page = True
+
+    def __init__(self, home, tile):
+        self.home = home
+        self.tile = tile
+        self.appid = tile.data["appid"]
+        self.title = tile.name
+        self.focus = 0
+        self.buttons = [("play", "Play"), ("steam", "Open in Steam"), ("uninstall", "Uninstall")]
+        self.stats = None
+        self.art = {"hero": None, "logo": None}
+        self.loaded = {}
+        self.hint = "A  Choose        B  Back"
+
+        def work():
+            self.stats = steamdata.game_stats(self.appid)
+            for kind in ("hero", "logo"):
+                self.art[kind] = steamdata.find_big_art(self.appid, kind) \
+                    or steamdata.download_big_art(self.appid, kind)
+        background(work)
+
+    def facts(self):
+        if self.stats is None:
+            return []
+        return [text for text in (time_played(self.stats["minutes"]), last_played(self.stats["last"]),
+                                  disk_size(self.stats["size"])) if text]
+
+    def move(self, dx, dy):
+        if dy:
+            self.focus = max(0, min(len(self.buttons) - 1, self.focus + dy))
+
+    def select(self):
+        action = self.buttons[self.focus][0]
+        if action == "play":
+            self.home.panel = None
+            self.home.play(self.tile)
+            return None
+        if action == "steam":
+            self.home.open_steam("steam://nav/games/details/" + self.appid)
+        else:
+            # Steam asks for confirmation itself before it removes anything.
+            self.home.open_steam("steam://uninstall/" + self.appid)
+        return False
+
+    def back(self):
+        return None
+
+
+# ---- downloads ----------------------------------------------------------------
+
+class DownloadsPanel(ListPanel):
+    name = "Downloads"
+    hint = "A  Open Steam's downloads        B  Back"
+
+    def __init__(self, home):
+        super().__init__(home)
+        self.items = []
+        self.loaded_at = 0
+        self.loading = False
+
+    def reload(self):
+        if self.loading:
+            return
+        self.loading = True
+
+        def work():
+            try:
+                self.items = steamdata.downloads()
+            finally:
+                self.loaded_at = time.time()
+                self.loading = False
+        background(work)
+
+    def all_rows(self):
+        if time.time() - self.loaded_at > 2:
+            self.reload()
+        rows = [("game", item["name"][:34], "Waiting" if item["waiting"] else "%d%%" % item["percent"])
+                for item in self.items]
+        return rows or [("none", "Nothing is downloading", "")]
+
+    def select(self):
+        self.home.open_steam("steam://open/downloads")
+        return False
+
+    def back(self):
         return None

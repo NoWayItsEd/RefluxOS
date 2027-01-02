@@ -69,7 +69,60 @@ def steam_env(pid):
     return env
 
 
+TOAST_FILE = os.path.join(RUNTIME, "refluxos-toast")
+
+
+class Notifier:
+    """Notes for Home to show: a download finished, a controller battery is low."""
+
+    def __init__(self):
+        self.checked = 0
+        self.downloading = None     # appid -> name, as of the last look
+        self.low = set()            # batteries already reported
+        self.waiting = []           # notes not shown yet
+
+    def look(self, now):
+        if now - self.checked < 5:
+            return
+        self.checked = now
+        try:
+            current = {d["appid"]: d["name"] for d in steamdata.downloads()}
+            if self.downloading is not None:
+                installed = {g["appid"] for g in steamdata.installed_games()}
+                for appid, name in self.downloading.items():
+                    if appid not in current and appid in installed:
+                        self.waiting.append(name[:34] + " is ready to play")
+            self.downloading = current
+        except Exception:
+            pass
+        import glob
+        for supply in glob.glob("/sys/class/power_supply/*"):
+            try:
+                with open(supply + "/scope") as f:
+                    if f.read().strip() != "Device":
+                        continue
+                with open(supply + "/capacity") as f:
+                    level = int(f.read().strip())
+            except (OSError, ValueError):
+                continue
+            if level <= 15 and supply not in self.low:
+                self.low.add(supply)
+                self.waiting.append("Controller battery is low (%d%%)" % level)
+            elif level > 25:
+                self.low.discard(supply)
+
+    def deliver(self):
+        """Hand the oldest note to Home, when Home has taken the one before."""
+        if self.waiting and not os.path.exists(TOAST_FILE):
+            try:
+                with open(TOAST_FILE, "w", encoding="utf-8") as f:
+                    f.write(self.waiting.pop(0))
+            except OSError:
+                pass
+
+
 def main():
+    notifier = Notifier()
     steam_seen = None
     failures = 0
     next_try = 0
@@ -110,7 +163,9 @@ def main():
             except OSError:
                 cover = None
         game_was_in_front = game_in_front
+        notifier.look(now)
         if home_running():
+            notifier.deliver()
             home_since = home_since or now
             next_try = 0         # it came up, so a later restart need not wait
             if launched_at and now - launched_at > 20:

@@ -44,6 +44,7 @@ APP_FLAG = os.path.join(RUNTIME, "refluxos-home.app")   # exists while a streami
 REQUEST_FILE = os.path.join(RUNTIME, "refluxos-app.request")   # streaming app to open
 INPUT_FIFO = os.path.join(RUNTIME, "refluxos-home.input")       # controller input from the filter
 GUIDE_FLAG = os.path.expanduser("~/.config/refluxos/guide-button-off")   # on unless this exists
+TOAST_FILE = os.path.join(RUNTIME, "refluxos-toast")   # a note for Home to show
 LEGACY_FLAG = os.path.join(RUNTIME, "refluxos-home.legacy")   # session asked for the old full-screen Home
 APPIMAGE = "/usr/share/refluxos/apps/StreamingServiceLauncher.AppImage"
 
@@ -153,6 +154,13 @@ class Home:
         self.status = None      # (read at, network and battery state)
         self.viewer_cache = (None, None)   # the screenshot on screen
         self.launch = None      # the game being started: its big artwork fills the screen
+        self.toast = None       # (text, until): a short note in the corner
+        self.toast_checked = 0
+        self.fading = False
+        self.panel_seen = None
+        self.panel_opened = 0   # when the open panel appeared, for its fade-in
+        self.sounds = {}
+        self.load_sounds()
         self.focus_watch = None
         self.message = None     # (text, until)
         self.quit_at = None
@@ -182,13 +190,17 @@ class Home:
         for g in found:
             games.append(Tile("game", g["name"], (220, 330), appid=g["appid"], art=g["art"]))
         watch = [Tile("service", s["name"], (340, 190), service=s) for s in load_services()]
-        system = [Tile("power", "Sleep", (340, 110), action="suspend"),
-                  Tile("power", "Restart", (340, 110), action="reboot"),
-                  Tile("power", "Shut down", (340, 110), action="poweroff"),
-                  Tile("panel", "Update", (340, 110), panel="update"),
-                  Tile("panel", "Settings", (340, 110), panel="settings")]
+        small = (280, 110)
+        system = [Tile("power", "Sleep", small, action="suspend"),
+                  Tile("steamlink", "Store", small, url="steam://store"),
+                  Tile("panel", "Downloads", small, panel="downloads"),
+                  Tile("steamlink", "Friends", small, url="steam://open/friends"),
+                  Tile("panel", "Settings", small, panel="settings"),
+                  Tile("panel", "Update", small, panel="update"),
+                  Tile("power", "Restart", small, action="reboot"),
+                  Tile("power", "Shut down", small, action="poweroff")]
         if len(profiles.accounts()) > 1 or os.environ.get("REFLUXOS_HOME_FAKE"):
-            system.insert(0, Tile("panel", "Switch profile", (340, 110), panel="profile"))
+            system.append(Tile("panel", "Switch profile", small, panel="profile"))
         self.rows = [("Games", 170, games), ("Watch", 580, watch), ("System", 850, system)]
         for _, _, tiles in self.rows:
             for tile in tiles:
@@ -348,15 +360,29 @@ class Home:
                 text = self.f_small.render(tile.name, True, WHITE)
                 c.blit(text, (W - 90 - text.get_width(), y + 4))
 
-        hint = "A  Select        In an app: hold View + Menu to come back here"
+        hint = "A  Select        X  Game details        In an app: hold View + Menu to come back here"
         c.blit(self.f_small.render(hint, True, MUTED), (90, H - 56))
 
         if self.panel:
-            self.draw_panel()
+            age = time.time() - self.panel_opened
+            if age < 0.18:
+                # A new panel fades in and rises a little.
+                below = c.copy()
+                self.draw_panel()
+                above = c.copy()
+                c.blit(below, (0, 0))
+                above.set_alpha(int(255 * age / 0.18))
+                c.blit(above, (0, int((1 - age / 0.18) * 28)))
+                self.fading = True
+            else:
+                self.draw_panel()
+                self.fading = False
         elif self.dialog:
             self.draw_overlay(self.dialog[0], "A  Yes          B  No")
         elif self.message:
             self.draw_overlay(self.message[0], "")
+        if self.toast:
+            self.draw_toast()
 
         if self.screen.get_size() == (W, H):
             self.screen.blit(c, (0, 0))
@@ -572,6 +598,9 @@ class Home:
         if getattr(self.panel, "viewer", False):
             self.draw_viewer()
             return
+        if getattr(self.panel, "game_page", False):
+            self.draw_game_page()
+            return
         shade = pygame.Surface((W, H), pygame.SRCALPHA)
         shade.fill((8, 6, 16, 225))
         self.canvas.blit(shade, (0, 0))
@@ -579,14 +608,15 @@ class Home:
             self.draw_keyboard()
             return
         lines, hint = self.panel.lines()
-        box = pygame.Rect(0, 0, 1000, 240 + 84 * max(len(lines), 2))
+        step = 84 if len(lines) <= 8 else 70     # long lists get tighter rows
+        box = pygame.Rect(0, 0, 1000, 240 + step * max(len(lines), 2))
         box.center = (W // 2, H // 2)
         pygame.draw.rect(self.canvas, CARD, box, border_radius=28)
         self.canvas.blit(self.f_big.render(self.panel.title, True, WHITE), (box.x + 56, box.y + 44))
         y = box.y + 150
         for i, line in enumerate(lines):
             if isinstance(line, tuple):          # a settings row: (kind, name, value)
-                row = pygame.Rect(box.x + 36, y + i * 84, box.w - 72, 72)
+                row = pygame.Rect(box.x + 36, y + i * step, box.w - 72, step - 12)
                 focused = i == self.panel.focus
                 if focused:
                     bar = round_corners(gradient(row.size, PURPLE, PINK), 16)
@@ -646,6 +676,7 @@ class Home:
     def move(self, dx, dy):
         if self.launch or self.sleeping:
             return
+        self.sound("move")
         if self.panel:
             self.panel.move(dx, dy)
             return
@@ -688,6 +719,7 @@ class Home:
     def select(self):
         if self.launch or self.sleeping:
             return
+        self.sound("select")
         if self.panel:
             result = self.panel.select()
             if result is False:
@@ -706,10 +738,9 @@ class Home:
             # Home would leave Steam on its own page for this entry.
             self.open_steam("steam://open/games")
         elif tile.kind == "game":
-            open(LAUNCH_FLAG, "w").close()
-            subprocess.Popen(["steam", "steam://rungameid/" + tile.data["appid"]],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.start_launch_screen(tile)
+            self.play(tile)
+        elif tile.kind == "steamlink":
+            self.open_steam(tile.data["url"])
         elif tile.kind == "service" and self.overlay:
             # An overlay cannot hold a streaming window, so ask Steam to start
             # the RefluxOS TV entry, which opens the app named in the request.
@@ -725,6 +756,8 @@ class Home:
         elif tile.kind == "panel":
             if tile.data["panel"] == "update":
                 self.panel = panels.UpdatePanel()
+            elif tile.data["panel"] == "downloads":
+                self.panel = panels.DownloadsPanel(self)
             elif tile.data["panel"] == "profile":
                 self.panel = panels.ProfilePanel(self)
             else:
@@ -734,6 +767,128 @@ class Home:
                 self.start_sleep()
             else:
                 self.dialog = (tile.name + "?", tile.data["action"])
+
+    def play(self, tile):
+        open(LAUNCH_FLAG, "w").close()
+        subprocess.Popen(["steam", "steam://rungameid/" + tile.data["appid"]],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.start_launch_screen(tile)
+
+    def details(self):
+        """X or Y on a game tile opens the game's page."""
+        if self.panel or self.dialog or self.launch or self.sleeping:
+            return
+        tile = self.rows[self.row][2][self.cols[self.row]]
+        if tile.kind == "game":
+            self.sound("open")
+            self.panel = panels.GamePanel(self, tile)
+            self.panel_opened = time.time()
+
+    # ---- sounds and pop-ups ------------------------------------------------
+
+    def load_sounds(self):
+        self.sounds = {}
+        if panels.load_config().get("sounds") is False:
+            return
+        try:
+            if not pygame.mixer.get_init():
+                pygame.mixer.init(frequency=48000, size=-16, channels=2, buffer=512)
+            folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sounds")
+            for name in ("move", "select", "back", "open"):
+                self.sounds[name] = pygame.mixer.Sound(os.path.join(folder, name + ".wav"))
+        except (pygame.error, OSError):
+            self.sounds = {}
+
+    def sound(self, name):
+        clip = self.sounds.get(name)
+        if clip is not None:
+            try:
+                clip.play()
+            except pygame.error:
+                pass
+
+    def check_toast(self, now):
+        """Short notes from the session (a download finished, a battery is low)."""
+        if now - self.toast_checked < 0.5:
+            return False
+        self.toast_checked = now
+        changed = False
+        try:
+            with open(TOAST_FILE, encoding="utf-8") as f:
+                text = f.read().strip()
+            os.remove(TOAST_FILE)
+            if text:
+                self.toast = (text[:60], now + 5)
+                self.sound("open")
+                changed = True
+        except OSError:
+            pass
+        if self.toast and now > self.toast[1]:
+            self.toast = None
+            changed = True
+        return changed
+
+    def draw_toast(self):
+        text = self.f_label.render(self.toast[0], True, WHITE)
+        card = pygame.Rect(0, 0, text.get_width() + 72, 84)
+        card.topright = (W - 60, 130)
+        pygame.draw.rect(self.canvas, CARD, card, border_radius=20)
+        self.canvas.blit(round_corners(gradient((8, 52), PURPLE, PINK, vertical=True), 4),
+                         (card.x + 18, card.y + 16))
+        self.canvas.blit(text, (card.x + 44, card.centery - text.get_height() // 2))
+
+    def draw_game_page(self):
+        panel = self.panel
+        c = self.canvas
+        c.blit(self.background, (0, 0))
+        for kind in ("hero", "logo"):
+            path = panel.art[kind]
+            if path and kind not in panel.loaded:
+                try:
+                    image = pygame.image.load(path)
+                    if kind == "hero":
+                        image = image.convert()
+                        scale = max(W / image.get_width(), H / image.get_height())
+                    else:
+                        image = image.convert_alpha()
+                        scale = min(620 / image.get_width(), 260 / image.get_height())
+                    panel.loaded[kind] = pygame.transform.smoothscale(
+                        image, (max(1, int(image.get_width() * scale)),
+                                max(1, int(image.get_height() * scale))))
+                except (pygame.error, OSError):
+                    panel.loaded[kind] = None
+        hero = panel.loaded.get("hero")
+        if hero:
+            c.blit(hero, ((W - hero.get_width()) // 2, (H - hero.get_height()) // 2))
+        shade = gradient((W, H), (8, 6, 16), (8, 6, 16)).convert_alpha()
+        fade = pygame.Surface((W, H), pygame.SRCALPHA)
+        for x in range(0, W, 8):
+            alpha = int(235 - 175 * min(1.0, x / 1300.0))
+            fade.fill((8, 6, 16, alpha), (x, 0, 8, H))
+        c.blit(fade, (0, 0))
+        x, y = 120, 150
+        logo = panel.loaded.get("logo")
+        if logo:
+            c.blit(logo, (x, y))
+            y += logo.get_height() + 50
+        else:
+            for line in self.wrap(panel.title, self.f_big, 800)[:2]:
+                c.blit(self.f_big.render(line, True, WHITE), (x, y))
+                y += 72
+            y += 30
+        for fact in panel.facts():
+            c.blit(self.f_label.render(fact, True, MUTED), (x, y))
+            y += 46
+        y = max(y + 40, 560)
+        for i, (_, label) in enumerate(panel.buttons):
+            row = pygame.Rect(x, y + i * 92, 520, 76)
+            if i == panel.focus:
+                c.blit(round_corners(gradient(row.size, PURPLE, PINK), 18), row)
+            else:
+                pygame.draw.rect(c, CARD, row, border_radius=18)
+            text = self.f_tile.render(label, True, WHITE if i == panel.focus else MUTED)
+            c.blit(text, (row.x + 30, row.centery - text.get_height() // 2))
+        c.blit(self.f_small.render(panel.hint, True, MUTED), (x, H - 80))
 
     def start_sleep(self):
         """Play the sleep animation in this window, then put the PC to sleep."""
@@ -853,6 +1008,7 @@ class Home:
     def back(self):
         if self.sleeping:
             return
+        self.sound("back")
         if self.launch:
             # A way out if the game never shows up.
             self.quit_at = time.time()
@@ -1031,6 +1187,8 @@ class Home:
                         self.select()
                     elif b == B.CONTROLLER_BUTTON_B:
                         self.back()
+                    elif b in (B.CONTROLLER_BUTTON_X, B.CONTROLLER_BUTTON_Y):
+                        self.details()
                 elif event.type == B.KEYDOWN:
                     if event.key == B.K_LEFT:
                         self.move(-1, 0)
@@ -1052,6 +1210,8 @@ class Home:
                     self.select()
                 elif char == "b":
                     self.back()
+                elif char in "xy":
+                    self.details()
             # Left stick moves too, with a repeat delay.
             if not self.overlay and now - self.last_axis_move > 0.22:
                 for pad_dev in self.controllers.values():
@@ -1073,6 +1233,13 @@ class Home:
                 dirty = True
             if self.quit_at and now >= self.quit_at:
                 return
+            if self.panel is not self.panel_seen:
+                if self.panel is not None and self.panel_seen is None:
+                    self.panel_opened = now
+                self.panel_seen = self.panel
+                dirty = True
+            if self.fading or self.check_toast(now):
+                dirty = True
             if self.sleep_asked:
                 self.sleep_asked = False
                 self.start_sleep()
@@ -1185,6 +1352,16 @@ def main():
             home.launch = {"appid": "0", "name": "Rocket League", "since": time.time() - 5,
                            "seen": None, "hero": os.environ.get("REFLUXOS_HOME_HERO"),
                            "logo": None, "loaded": {}}
+        elif os.environ.get("REFLUXOS_HOME_PANEL") == "game":
+            home.panel = panels.GamePanel(home, home.rows[0][2][1])
+            home.panel.stats = {"minutes": 1234, "last": time.time() - 86400 * 3, "size": 23.4e9}
+            home.panel.art["hero"] = os.environ.get("REFLUXOS_HOME_HERO")
+            home.toast = ("Hades II is ready to play", time.time() + 5)
+        elif os.environ.get("REFLUXOS_HOME_PANEL") == "downloads":
+            home.panel = panels.DownloadsPanel(home)
+            home.panel.loaded_at = time.time() + 99
+            home.panel.items = [{"name": "Forza Horizon 5", "percent": 42, "waiting": False},
+                                {"name": "Hades II", "percent": 0, "waiting": True}]
         elif os.environ.get("REFLUXOS_HOME_PANEL") == "update":
             home.panel = panels.UpdatePanel()
         if os.environ.get("REFLUXOS_HOME_DIALOG"):
