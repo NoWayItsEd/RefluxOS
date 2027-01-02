@@ -32,6 +32,8 @@
   .card p { margin:0; color:var(--muted); font-size:15.5px; }
   .pair { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:16px; }
   .pair img { width:100%; border-radius:14px; border:1px solid var(--line); display:block; }
+  figure { margin:0; }
+  figcaption { color:var(--muted); font-size:14.5px; margin:8px 2px 6px; }
   ol.steps { counter-reset:s; list-style:none; padding:0; margin:0; }
   ol.steps li { counter-increment:s; position:relative; padding:18px 20px 18px 74px; margin-bottom:12px;
                 background:var(--card); border:1px solid var(--line); border-radius:16px; }
@@ -65,20 +67,28 @@
 <main class="wrap">
   <h2>What you get</h2>
   <div class="grid">
-    <div class="card"><h3>A real home screen</h3><p>Games with their covers, streaming apps and power tiles on one screen. Press A to play.</p></div>
+    <div class="card"><h3>A real home screen</h3><p>Continue where you left off, your games with their covers, streaming apps and power tiles on one screen.</p></div>
     <div class="card"><h3>Controller only</h3><p>Wi-Fi, Bluetooth, sound and updates all work with a controller. No keyboard needed after setup.</p></div>
+    <div class="card"><h3>All your games</h3><p>A grid of everything you own with search and favourites. Games that work well with a controller can be installed right there.</p></div>
+    <div class="card"><h3>Game pages</h3><p>Artwork, play time and achievements for each game, with Play, Install and Uninstall.</p></div>
+    <div class="card"><h3>Friends</h3><p>See who is online and what they are playing without leaving the home screen.</p></div>
     <div class="card"><h3>The Xbox button</h3><p>Tap it anywhere for a quick menu: back to Home, volume, frame rate, sleep.</p></div>
     <div class="card"><h3>Steam and more</h3><p>Your Steam library, plus Epic, GOG and emulator games you add to Steam.</p></div>
     <div class="card"><h3>Streaming built in</h3><p>YouTube, Netflix, Prime Video, Disney+, Twitch, Spotify and more as tiles.</p></div>
     <div class="card"><h3>Profiles and limits</h3><p>One profile per Steam account, optional PINs, and daily play time limits.</p></div>
     <div class="card"><h3>Make it yours</h3><p>Six colour themes, three layouts and your own background picture.</p></div>
+    <div class="card"><h3>Notes while you play</h3><p>A small card tells you when a download is ready or a controller battery runs low.</p></div>
     <div class="card"><h3>One-button updates</h3><p>The Update tile fetches the newest version. If an update goes wrong, the previous one is still there.</p></div>
   </div>
 
   <h2>A closer look</h2>
   <div class="pair">
-    <img src="img/settings.jpg" alt="Settings panel on the home screen">
-    <img src="img/ocean.jpg" alt="The Ocean theme with the streaming row first">
+    <figure><img src="img/library.jpg" alt="All games grid with installed and not installed games"><figcaption>All games, with the ones you can still install</figcaption></figure>
+    <figure><img src="img/friends.jpg" alt="Friends list on the home screen"><figcaption>Friends and what they are playing</figcaption></figure>
+    <figure><img src="img/settings.jpg" alt="Settings panel on the home screen"><figcaption>Settings, all with a controller</figcaption></figure>
+    <figure><img src="img/look.jpg" alt="Look settings with the Ember colours"><figcaption>Colours and layouts, here in Ember</figcaption></figure>
+    <figure><img src="img/ocean.jpg" alt="The Ocean theme with the streaming row first"><figcaption>Ocean colours with streaming first</figcaption></figure>
+    <figure><img src="img/installer.jpg" alt="The RefluxOS installer's first screen"><figcaption>The installer</figcaption></figure>
   </div>
 
   <h2>What you need</h2>
@@ -108,7 +118,7 @@
   <details><summary>How finished is it?</summary><p>It is a young project that changes every week, made for one living room and shared with friends. Expect rough edges, and try it first on a PC you can afford to wipe.</p></details>
   <details><summary>What is it built on?</summary><p>On <a href="https://bazzite.gg/">Bazzite</a>, a gaming version of Fedora Linux. RefluxOS adds its own home screen, menus, look and setup on top. It is not affiliated with Bazzite, Fedora, Valve or any of the streaming services.</p></details>
 
-  <footer>RefluxOS · <a href="https://github.com/NoWayItsEd/RefluxOS">Source on GitHub</a> · <a href="https://github.com/NoWayItsEd/RefluxOS/releases/tag/installer">All downloads</a></footer>
+  <footer>Last updated January 2, 2027 · RefluxOS · <a href="https://github.com/NoWayItsEd/RefluxOS">Source on GitHub</a> · <a href="https://github.com/NoWayItsEd/RefluxOS/releases/tag/installer">All downloads</a></footer>
 </main>
 </body>
 </html>
