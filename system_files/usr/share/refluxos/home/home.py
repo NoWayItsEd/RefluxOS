@@ -17,6 +17,7 @@ import pygame  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import focus  # noqa: E402
 import padinput  # noqa: E402
 import panels  # noqa: E402
 import profiles  # noqa: E402
@@ -151,6 +152,8 @@ class Home:
         self.panel_tick = 0
         self.status = None      # (read at, network and battery state)
         self.viewer_cache = (None, None)   # the screenshot on screen
+        self.launch = None      # the game being started: its big artwork fills the screen
+        self.focus_watch = None
         self.message = None     # (text, until)
         self.quit_at = None
         self.last_axis_move = 0
@@ -301,6 +304,14 @@ class Home:
 
     def draw(self):
         c = self.canvas
+        if self.launch:
+            self.draw_launch()
+            if self.screen.get_size() == (W, H):
+                self.screen.blit(c, (0, 0))
+            else:
+                pygame.transform.smoothscale(c, self.screen.get_size(), self.screen)
+            pygame.display.flip()
+            return
         c.blit(self.background, (0, 0))
         x = 90
         if self.logo:
@@ -355,21 +366,34 @@ class Home:
             status = {"net": ("wifi", 72), "batteries": [85, 20]}
         else:
             status = {"net": None, "batteries": []}
+            # Any real network card that is up counts. Wi-Fi strength comes from
+            # the kernel's old list when the driver fills it, else full bars.
+            quality = {}
             try:
                 with open("/proc/net/wireless") as f:
                     for line in f.read().splitlines()[2:]:
-                        quality = float(line.split()[2].rstrip("."))
-                        status["net"] = ("wifi", int(min(100, quality / 70 * 100)))
+                        parts = line.split()
+                        quality[parts[0].rstrip(":")] = int(min(100, float(parts[2].rstrip(".")) / 70 * 100))
             except (OSError, ValueError, IndexError):
                 pass
-            if not status["net"]:
-                for state in glob.glob("/sys/class/net/e*/operstate"):
-                    try:
-                        with open(state) as f:
-                            if f.read().strip() == "up":
-                                status["net"] = ("wired", 100)
-                    except OSError:
-                        pass
+            for card in sorted(glob.glob("/sys/class/net/*")):
+                name = os.path.basename(card)
+                if name == "lo" or not os.path.exists(card + "/device"):
+                    continue
+                try:
+                    with open(card + "/operstate") as f:
+                        state = f.read().strip()
+                    with open(card + "/carrier") as f:
+                        carrier = f.read().strip() == "1"
+                except OSError:
+                    continue
+                if state != "up" and not (state == "unknown" and carrier):
+                    continue
+                if os.path.exists(card + "/wireless") or os.path.exists(card + "/phy80211"):
+                    status["net"] = ("wifi", quality.get(name, 100))
+                else:
+                    status["net"] = ("wired", 100)
+                    break
             levels = {"critical": 5, "low": 20, "normal": 60, "high": 85, "full": 100}
             for supply in sorted(glob.glob("/sys/class/power_supply/*")):
                 try:
@@ -613,6 +637,8 @@ class Home:
             return ""
 
     def move(self, dx, dy):
+        if self.launch:
+            return
         if self.panel:
             self.panel.move(dx, dy)
             return
@@ -653,6 +679,8 @@ class Home:
         self.quit_at = time.time() + (0.1 if self.overlay else 1.5)
 
     def select(self):
+        if self.launch:
+            return
         if self.panel:
             result = self.panel.select()
             if result is False:
@@ -674,8 +702,7 @@ class Home:
             open(LAUNCH_FLAG, "w").close()
             subprocess.Popen(["steam", "steam://rungameid/" + tile.data["appid"]],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.message = ("Starting " + tile.name[:24], time.time() + 30)
-            self.quit_at = time.time() + 5
+            self.start_launch_screen(tile)
         elif tile.kind == "service" and self.overlay:
             # An overlay cannot hold a streaming window, so ask Steam to start
             # the RefluxOS TV entry, which opens the app named in the request.
@@ -701,7 +728,86 @@ class Home:
             else:
                 self.dialog = (tile.name + "?", tile.data["action"])
 
+    def start_launch_screen(self, tile):
+        """Fill the screen with the game's own artwork until the game is in front."""
+        appid = tile.data["appid"]
+        self.launch = {"appid": appid, "name": tile.name, "since": time.time(), "seen": None,
+                       "hero": None, "logo": None, "loaded": {}}
+        if self.overlay:
+            if self.focus_watch is None:
+                self.focus_watch = focus.FocusWatcher()
+        else:
+            self.quit_at = time.time() + 5     # the old full-screen Home has to make room
+
+        def fetch():
+            for kind in ("hero", "logo"):
+                path = steamdata.find_big_art(appid, kind) or steamdata.download_big_art(appid, kind)
+                if self.launch and self.launch["appid"] == appid:
+                    self.launch[kind] = path
+        threading.Thread(target=fetch, daemon=True).start()
+
+    def launch_finished(self, now):
+        """True when the launch screen should go away."""
+        launch = self.launch
+        waited = now - launch["since"]
+        if not self.overlay:
+            return False                      # quit_at ends it
+        watch = self.focus_watch
+        if watch and watch.works:
+            if watch.game_in_front():
+                launch["seen"] = launch["seen"] or now
+            else:
+                launch["seen"] = None
+            if launch["seen"] and now - launch["seen"] > 1.5 and waited > 3:
+                return True
+            return waited > 120
+        # Without gamescope's focus information, go by the clock.
+        return waited > 12
+
+    def draw_launch(self):
+        launch = self.launch
+        c = self.canvas
+        c.blit(self.background, (0, 0))
+        for kind in ("hero", "logo"):
+            path = launch[kind]
+            if path and kind not in launch["loaded"]:
+                try:
+                    image = pygame.image.load(path)
+                    if kind == "hero":
+                        image = image.convert()
+                        scale = max(W / image.get_width(), H / image.get_height())
+                    else:
+                        image = image.convert_alpha()
+                        scale = min(760 / image.get_width(), 340 / image.get_height())
+                    launch["loaded"][kind] = pygame.transform.smoothscale(
+                        image, (max(1, int(image.get_width() * scale)),
+                                max(1, int(image.get_height() * scale))))
+                except (pygame.error, OSError):
+                    launch["loaded"][kind] = None
+        hero = launch["loaded"].get("hero")
+        if hero:
+            c.blit(hero, ((W - hero.get_width()) // 2, (H - hero.get_height()) // 2))
+            shade = pygame.Surface((W, H), pygame.SRCALPHA)
+            shade.fill((8, 6, 16, 90))
+            c.blit(shade, (0, 0))
+        logo = launch["loaded"].get("logo")
+        if logo:
+            c.blit(logo, ((W - logo.get_width()) // 2, H // 2 - logo.get_height() // 2 - 40))
+        elif not hero or "logo" in launch["loaded"] or time.time() - launch["since"] > 1.5:
+            name = self.f_big.render(launch["name"][:40], True, WHITE)
+            c.blit(name, ((W - name.get_width()) // 2, H // 2 - name.get_height() // 2 - 40))
+        now = time.time()
+        for i in range(3):
+            phase = (now * 1.6 - i * 0.25) % 1.0
+            glow = 0.35 + 0.65 * max(0.0, 1 - abs(phase - 0.5) * 2)
+            color = tuple(int(WHITE[k] * glow) for k in range(3))
+            pygame.draw.circle(c, color, (W // 2 + (i - 1) * 36, H - 150), 9)
+
     def back(self):
+        if self.launch:
+            # A way out if the game never shows up.
+            self.quit_at = time.time()
+            return
         # A panel inside Settings goes back to where it came from.
         self.panel = self.panel.back() if hasattr(self.panel, "back") else None
         self.dialog = None
@@ -918,6 +1024,10 @@ class Home:
                 dirty = True
             if self.quit_at and now >= self.quit_at:
                 return
+            if self.launch:
+                if self.launch_finished(now):
+                    return
+                dirty = True          # the dots keep moving
             if time.strftime("%M") != minute:
                 minute = time.strftime("%M")
                 dirty = True
@@ -1016,6 +1126,10 @@ def main():
             home.panel = panels.WelcomePanel(home)
         elif os.environ.get("REFLUXOS_HOME_PANEL") == "apps":
             home.panel = panels.AppsPanel(home)
+        elif os.environ.get("REFLUXOS_HOME_PANEL") == "launch":
+            home.launch = {"appid": "0", "name": "Rocket League", "since": time.time() - 5,
+                           "seen": None, "hero": os.environ.get("REFLUXOS_HOME_HERO"),
+                           "logo": None, "loaded": {}}
         elif os.environ.get("REFLUXOS_HOME_PANEL") == "update":
             home.panel = panels.UpdatePanel()
         if os.environ.get("REFLUXOS_HOME_DIALOG"):

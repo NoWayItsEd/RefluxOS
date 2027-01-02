@@ -60,6 +60,50 @@ def find_art(appid):
     return None
 
 
+HERO_URLS = ("https://shared.steamstatic.com/store_item_assets/steam/apps/%s/library_hero.jpg",
+             "https://cdn.cloudflare.steamstatic.com/steam/apps/%s/library_hero.jpg")
+LOGO_URLS = ("https://shared.steamstatic.com/store_item_assets/steam/apps/%s/logo.png",
+             "https://cdn.cloudflare.steamstatic.com/steam/apps/%s/logo.png")
+
+
+def find_big_art(appid, kind):
+    """Steam's wide background picture ("hero") or title logo ("logo") of a game."""
+    cache = os.path.join(STEAM_ROOT, "appcache", "librarycache")
+    ending = ".png" if kind == "logo" else ".jpg"
+    candidates = [os.path.join(ART_CACHE, "%s_%s%s" % (appid, kind, ending)),
+                  os.path.join(cache, "%s_%s%s" % (appid, "logo" if kind == "logo" else "library_hero", ending))]
+    files = sorted(glob.glob(os.path.join(cache, appid, "**", "*"), recursive=True))
+    for path in files:
+        name = os.path.basename(path).lower()
+        if kind == "hero" and name == "library_hero.jpg":
+            candidates.append(path)
+        elif kind == "logo" and name == "logo.png":
+            candidates.append(path)
+    for path in candidates:
+        if os.path.isfile(path) and os.path.getsize(path) > 2000:
+            return path
+    return None
+
+
+def download_big_art(appid, kind):
+    import urllib.request
+    ending = ".png" if kind == "logo" else ".jpg"
+    target = os.path.join(ART_CACHE, "%s_%s%s" % (appid, kind, ending))
+    for url in (LOGO_URLS if kind == "logo" else HERO_URLS):
+        try:
+            with urllib.request.urlopen(url % appid, timeout=6) as response:
+                data = response.read()
+            if len(data) > 2000:
+                os.makedirs(ART_CACHE, exist_ok=True)
+                with open(target + ".tmp", "wb") as f:
+                    f.write(data)
+                os.replace(target + ".tmp", target)
+                return target
+        except Exception:
+            continue
+    return None
+
+
 def download_art(appid):
     """Fetch a cover from Steam's servers when the local cache has none."""
     import urllib.request

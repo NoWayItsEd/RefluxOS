@@ -39,10 +39,10 @@ systemctl --global enable refluxos-animations.service
 # pygame draws the home screen. Use Fedora's package, or pip if it is missing.
 # The packages are unpacked by hand instead of installed: a real install rewrites
 # the 137 MB package database, which every update would then download again.
-unpack_pygame() {
-    local dir=/tmp/pygame-rpms
+unpack_rpms() {
+    local dir=/tmp/unpack-rpms
     rm -rf "${dir}" && mkdir -p "${dir}"
-    dnf5 download --resolve --arch x86_64 --arch noarch --destdir "${dir}" python3-pygame || return 1
+    dnf5 download --resolve --arch x86_64 --arch noarch --destdir "${dir}" "$@" || return 1
     rm -f "${dir}"/gnu-free-*          # fonts Home does not use; they would rebuild font caches
     ls -1 "${dir}"
     local rpm
@@ -52,10 +52,12 @@ unpack_pygame() {
     ldconfig
     rm -rf "${dir}"
 }
-python3 -B -c "import pygame" 2>/dev/null || unpack_pygame || dnf5 install -y python3-pygame || {
+python3 -B -c "import pygame" 2>/dev/null || unpack_rpms python3-pygame || dnf5 install -y python3-pygame || {
     dnf5 install -y python3-pip
     pip install --prefix=/usr pygame-ce
 }
+# xprop tells Home which app is on screen (used for the game launch screen).
+command -v xprop || unpack_rpms xprop || echo "xprop is missing: launch screens fall back to a timer"
 python3 -B -c "import pygame; from pygame._sdl2 import controller; print('pygame', pygame.version.ver)"
 
 # The streaming tiles open StreamingServiceLauncher (an Electron build with

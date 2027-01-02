@@ -11,6 +11,7 @@ import sys
 import time
 
 sys.path.insert(0, "/usr/share/refluxos/home")
+import focus
 import steamdata
 
 RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
@@ -75,6 +76,9 @@ def main():
     launched_at = None
     home_since = None
     splash = None
+    watch = None             # tells which app gamescope shows
+    game_was_in_front = False
+    cover = None             # loading screen shown while a game closes
     while True:
         time.sleep(0.25)
         procs = processes()
@@ -87,6 +91,25 @@ def main():
             continue
         now = time.time()
         steam_seen = steam_seen or now
+        # When a game leaves the screen, cover Steam's own loading screen with
+        # RefluxOS's until Home is back. The cover goes away by itself, and at
+        # once if a game comes to the front again.
+        if watch is None:
+            watch = focus.FocusWatcher(steam_env(steam[0]))
+        game_in_front = watch.game_in_front()
+        if cover is not None and (game_in_front or cover.poll() is not None):
+            if cover.poll() is None:
+                cover.terminate()
+            cover = None
+        if (game_was_in_front and not game_in_front and watch.works and cover is None
+                and not home_running() and not os.path.exists(STAY_FLAG)):
+            try:
+                cover = subprocess.Popen(
+                    ["/usr/bin/python3", "/usr/share/refluxos/home/splash.py", "--max", "8"],
+                    env=steam_env(steam[0]), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                cover = None
+        game_was_in_front = game_in_front
         if home_running():
             home_since = home_since or now
             next_try = 0         # it came up, so a later restart need not wait

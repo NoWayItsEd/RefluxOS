@@ -68,6 +68,12 @@ def main():
     os_part = font.render("OS", True, (238, 86, 196))
     clock = pygame.time.Clock()
     start = time.time()
+    limit = MAX_SECONDS
+    if "--max" in sys.argv:
+        try:
+            limit = float(sys.argv[sys.argv.index("--max") + 1])
+        except (IndexError, ValueError):
+            pass
     home_seen = None
     while True:
         now = time.time()
@@ -75,7 +81,7 @@ def main():
         if os.path.exists(PID_FILE):
             home_seen = home_seen or now
         # Give Home a moment to draw its first frame before uncovering it.
-        if (home_seen and now - home_seen > 2.0) or now - start > MAX_SECONDS:
+        if (home_seen and now - home_seen > 2.0) or now - start > limit:
             break
         screen.fill(BG)
         cy = h // 2 - h // 12
