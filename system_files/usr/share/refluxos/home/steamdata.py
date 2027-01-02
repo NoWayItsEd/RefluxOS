@@ -311,6 +311,39 @@ def _number(text, key):
         return 0
 
 
+def _int(value):
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _app_entry(text, appid):
+    """The game's settings block in localconfig.vdf: {"Playtime": ..., "LastPlayed": ...}.
+
+    The block holds other blocks (cloud, autocloud), so the file is read properly
+    instead of with a pattern."""
+    import profiles
+    best = None
+
+    def walk(node):
+        nonlocal best
+        for key, value in node.items():
+            if not isinstance(value, dict):
+                continue
+            if key.lower() == "apps" and isinstance(value.get(appid), dict):
+                entry = value[appid]
+                if any(k.lower() in ("playtime", "lastplayed") for k in entry):
+                    if best is None or _int(entry.get("Playtime")) > _int(best.get("Playtime")):
+                        best = entry
+            walk(value)
+    try:
+        walk(profiles.parse_vdf(text))
+    except RecursionError:
+        pass
+    return best
+
+
 def game_stats(appid):
     """Play time (minutes), last played (unix time) and size on disk (bytes)."""
     stats = {"minutes": 0, "last": 0, "size": 0}
@@ -319,22 +352,30 @@ def game_stats(appid):
             stats["last"] = _number(text, "LastPlayed")
             stats["size"] = _number(text, "SizeOnDisk")
             break
-    # Play time is kept per Steam account; take the account used last.
+    # Play time is kept per Steam account: the signed-in one first, then the
+    # others by how recently Steam wrote them.
     configs = glob.glob(os.path.join(STEAM_ROOT, "userdata", "*", "config", "localconfig.vdf"))
     configs.sort(key=lambda p: os.path.getmtime(p), reverse=True)
-    for config in configs[:1]:
+    try:
+        import profiles
+        for account in profiles.accounts():
+            if account["current"]:
+                folder = str(int(account["id"]) - 76561197960265728)
+                configs.sort(key=lambda p: p.split(os.sep)[-3] != folder)
+    except Exception:
+        profiles = None
+    for config in configs:
         try:
             with open(config, encoding="utf-8", errors="replace") as f:
                 text = f.read()
         except OSError:
             continue
-        # The game's block under "apps": "<appid>" { ... "Playtime" "123" ... }
-        for match in re.finditer(r'"%s"\s*\{([^{}]*)\}' % re.escape(appid), text):
-            block = match.group(1)
-            if '"Playtime"' in block or '"LastPlayed"' in block:
-                stats["minutes"] = _number(block, "Playtime")
-                stats["last"] = max(stats["last"], _number(block, "LastPlayed"))
-                break
+        entry = _app_entry(text, appid)
+        if entry is None:
+            continue
+        stats["minutes"] = _int(entry.get("Playtime") or entry.get("playtime"))
+        stats["last"] = max(stats["last"], _int(entry.get("LastPlayed")))
+        break
     return stats
 
 

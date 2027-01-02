@@ -771,9 +771,30 @@ class Home:
 
     def play(self, tile):
         open(LAUNCH_FLAG, "w").close()
-        subprocess.Popen(["steam", "steam://rungameid/" + tile.data["appid"]],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.ask_steam_to_run(tile.data["appid"])
         self.start_launch_screen(tile)
+
+    def ask_steam_to_run(self, appid):
+        subprocess.Popen(["steam", "steam://rungameid/" + appid],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def launch_failed(self):
+        """The game never started: back to Home with a note, instead of a screen
+        that keeps saying it is loading."""
+        launch, self.launch = self.launch, None
+        try:
+            os.remove(LAUNCH_FLAG)
+        except OSError:
+            pass
+        name = launch["name"][:24]
+        text = name + " did not start. Try again."
+        try:
+            if any(d["appid"] == launch["appid"] for d in steamdata.downloads()):
+                text = name + " is updating first. See Downloads."
+        except Exception:
+            pass
+        self.toast = (text[:60], time.time() + 8)
+        self.sound("back")
 
     def details(self):
         """X or Y on a game tile opens the game's page."""
@@ -959,10 +980,23 @@ class Home:
         if watch and watch.works:
             if watch.game_in_front():
                 launch["seen"] = launch["seen"] or now
+                launch["started"] = True
             else:
                 launch["seen"] = None
             if launch["seen"] and now - launch["seen"] > 1.5 and waited > 3:
                 return True
+            # Steam sometimes drops the request. Check that the game really is
+            # starting; ask once more, then give up and say so.
+            if not launch.get("started") and now - launch.get("checked", 0) > 1:
+                launch["checked"] = now
+                launch["started"] = focus.game_running(launch["appid"])
+            if not launch.get("started"):
+                if waited > 8 and not launch.get("retried"):
+                    launch["retried"] = True
+                    self.ask_steam_to_run(launch["appid"])
+                elif waited > 25:
+                    self.launch_failed()
+                    return False
             return waited > 120
         # Without gamescope's focus information, go by the clock.
         return waited > 12
@@ -1250,7 +1284,7 @@ class Home:
             if self.launch:
                 if self.launch_finished(now):
                     return
-                dirty = True          # the dots keep moving
+                dirty = True          # the dots keep moving, or the screen just closed
             if time.strftime("%M") != minute:
                 minute = time.strftime("%M")
                 dirty = True
