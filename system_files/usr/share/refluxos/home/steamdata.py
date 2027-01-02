@@ -193,6 +193,12 @@ def _parse_map(data, pos):
         elif kind == 0x02:
             value = struct.unpack_from("<i", data, pos)[0]
             pos += 4
+        elif kind in (0x03, 0x04, 0x06):        # float, pointer, colour
+            value = struct.unpack_from("<I", data, pos)[0]
+            pos += 4
+        elif kind in (0x07, 0x0A):              # 64-bit numbers
+            value = struct.unpack_from("<Q", data, pos)[0]
+            pos += 8
         else:
             raise ValueError("unknown type %r in shortcuts.vdf" % kind)
         out.append((key, value))
@@ -455,3 +461,142 @@ def downloads():
         found.append({"appid": appid, "name": name, "percent": min(percent, 100),
                       "waiting": total == 0 and staged_total == 0})
     return sorted(found, key=lambda d: d["name"].lower())
+
+
+# ---- achievements and friends ---------------------------------------------------
+
+def _lower(items):
+    """A parsed binary map as a dict with lower-case keys."""
+    return {str(k).lower(): v for k, v in items} if isinstance(items, list) else {}
+
+
+def _text(value):
+    """Steam stores a text either plainly or once per language."""
+    if isinstance(value, str):
+        return value
+    table = _lower(value)
+    for key in ("english", "token"):
+        if isinstance(table.get(key), str):
+            return table[key]
+    for item in table.values():
+        if isinstance(item, str):
+            return item
+    return ""
+
+
+def achievements(appid, account=None):
+    """The game's achievements from Steam's own files: [{name, desc, done}],
+    unlocked ones first. None when Steam has no such files for the game."""
+    stats_dir = os.path.join(STEAM_ROOT, "appcache", "stats")
+    try:
+        with open(os.path.join(stats_dir, "UserGameStatsSchema_%s.bin" % appid), "rb") as f:
+            schema, _ = _parse_map(f.read(), 0)
+    except (OSError, ValueError, IndexError, struct.error):
+        return None
+    mine = sorted(glob.glob(os.path.join(stats_dir, "UserGameStats_*_%s.bin" % appid)),
+                  key=os.path.getmtime, reverse=True)
+    if account:
+        mine.sort(key=lambda path: ("_%s_" % account) not in os.path.basename(path))
+    cache = {}
+    for path in mine[:1]:
+        try:
+            with open(path, "rb") as f:
+                root, _ = _parse_map(f.read(), 0)
+            cache = _lower(_lower(root).get("cache"))
+        except (OSError, ValueError, IndexError, struct.error):
+            cache = {}
+    found = []
+    try:
+        game = schema[0][1] if schema and isinstance(schema[0][1], list) else schema
+        for stat_id, stat in _lower(_lower(game).get("stats")).items():
+            stat = _lower(stat)
+            bits = stat.get("bits")
+            if not isinstance(bits, list):
+                continue
+            state = _lower(cache.get(stat_id))
+            data = state.get("data")
+            data = data & 0xFFFFFFFF if isinstance(data, int) else 0
+            times = _lower(state.get("achievementtimes") or state.get("achievement_times"))
+            for key, bit in bits:
+                bit = _lower(bit)
+                number = bit.get("bit")
+                if not isinstance(number, int):
+                    try:
+                        number = int(key)
+                    except ValueError:
+                        continue
+                display = _lower(bit.get("display"))
+                name = _text(display.get("name")) or str(bit.get("name") or "")
+                if not name:
+                    continue
+                done = bool(data >> number & 1) or bool(times.get(str(number)))
+                found.append({"name": name, "desc": _text(display.get("desc")), "done": done})
+    except Exception:
+        return None
+    if not found:
+        return None
+    return sorted(found, key=lambda a: not a["done"])
+
+
+def friends(account):
+    """Friends Steam remembers for this account (its folder name under userdata):
+    [{id, name}] with 64-bit ids. Names only; who is online comes from friend_status."""
+    path = os.path.join(STEAM_ROOT, "userdata", str(account), "config", "localconfig.vdf")
+    try:
+        import profiles
+        with open(path, encoding="utf-8", errors="replace") as f:
+            data = profiles.parse_vdf(f.read())
+    except Exception:
+        return []
+    found = {}
+
+    def walk(node):
+        for key, value in node.items():
+            if not isinstance(value, dict):
+                continue
+            if key.lower() == "friends":
+                for friend, entry in value.items():
+                    if friend.isdigit() and friend != str(account) and isinstance(entry, dict):
+                        name = entry.get("name") or entry.get("Name")
+                        # Groups are in the same list, with ids of another kind.
+                        if isinstance(name, str) and name and int(friend) < (1 << 32) \
+                                and "avatar" in {k.lower() for k in entry}:
+                            found[friend] = {"id": str(int(friend) + 76561197960265728),
+                                             "name": name.replace('\\"', '"')}
+            else:
+                walk(value)
+    try:
+        walk(data)
+    except RecursionError:
+        pass
+    return sorted(found.values(), key=lambda f: f["name"].lower())
+
+
+def friend_status(steamid):
+    """(rank, text) from the friend's public Steam page: 0 playing, 1 online,
+    2 offline, 3 unknown (private profile or no answer)."""
+    import html
+    import urllib.request
+    try:
+        request = urllib.request.Request(
+            "https://steamcommunity.com/profiles/%s/?xml=1" % steamid,
+            headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(request, timeout=6) as response:
+            page = response.read(200000).decode("utf-8", "replace")
+    except Exception:
+        return 3, ""
+
+    def field(name):
+        m = re.search(r"<%s>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</%s>" % (name, name), page, re.S)
+        return m.group(1).strip() if m else ""
+    state = field("onlineState")
+    message = html.unescape(re.sub(r"<[^>]+>", " ", field("stateMessage")))
+    message = re.sub(r"\s+", " ", message).strip()
+    if state == "in-game":
+        game = re.sub(r"^In-Game\s*", "", message).strip()
+        return 0, ("Playing " + game)[:34] if game else "In a game"
+    if state == "online":
+        return 1, "Online"
+    if state == "offline":
+        return 2, "Offline"
+    return 3, ""

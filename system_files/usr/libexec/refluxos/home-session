@@ -114,6 +114,20 @@ class Notifier:
             elif level > 25:
                 self.low.discard(supply)
 
+    def deliver_over_game(self, env):
+        """The same notes as a small card in the corner, while a game is on screen."""
+        if not self.waiting:
+            return
+        if getattr(self, "card", None) is not None and self.card.poll() is None:
+            return              # one at a time
+        try:
+            self.card = subprocess.Popen(
+                ["/usr/bin/python3", "/usr/share/refluxos/home/note.py", "--corner", "5",
+                 self.waiting.pop(0)],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            self.card = None
+
     def deliver(self):
         """Hand the oldest note to Home, when Home has taken the one before."""
         if self.waiting and not os.path.exists(TOAST_FILE):
@@ -201,7 +215,8 @@ class PlayTime:
                 key = (time.strftime("%Y-%m-%d"), who)
                 if self.warned != key:
                     self.warned = key
-                    self.say(env, 5, "5 minutes of play time left today", "Find a place to save.")
+                    self.say(env, 7, "--corner", "5 minutes of play time left today",
+                             "Find a place to save.")
             elif left is None or left > 300:
                 self.warned = None
             return
@@ -268,6 +283,8 @@ def main():
         else:
             playing = bool(play_time.games(procs))
         play_time.tick(now, playing, procs, steam_env(steam[0]))
+        if playing and watch.works and not home_running():
+            notifier.deliver_over_game(steam_env(steam[0]))
         if os.path.exists(KICK_FILE):
             # Someone asked for Home: forget everything that holds it back.
             for flag in (KICK_FILE, STAY_FLAG, LAUNCH_FLAG):

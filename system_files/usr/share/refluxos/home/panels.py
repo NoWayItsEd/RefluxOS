@@ -1037,36 +1037,64 @@ def disk_size(size):
     return "%.1f GB on disk" % (size / 1e9) if size >= 1e9 else "%d MB on disk" % (size / 1e6)
 
 
+def current_account():
+    """The folder name under Steam's userdata of whoever is signed in, or None."""
+    for user in profiles.accounts():
+        if user["current"]:
+            return str(int(user["id"]) - 76561197960265728)
+    return None
+
+
+def favourites():
+    value = load_config().get("favorites")
+    return [str(v) for v in value] if isinstance(value, list) else []
+
+
 class GamePanel:
     """One game: its artwork, how much it was played, and what to do with it."""
     animated = True
     game_page = True
 
-    def __init__(self, home, tile):
+    def __init__(self, home, tile, parent=None):
         self.home = home
         self.tile = tile
+        self.parent = parent
         self.appid = tile.data["appid"]
         self.title = tile.name
         self.focus = 0
-        self.buttons = [("play", "Play"), ("steam", "Open in Steam"), ("uninstall", "Uninstall")]
         self.shortcut = bool(tile.data.get("shortcut"))
-        if self.shortcut:
-            # Steam keeps no page, play time or uninstaller for these.
-            self.buttons = [("play", "Play")]
         self.stats = None
+        self.achievements = None
         self.art = {"hero": None, "logo": None}
         self.loaded = {}
         self.hint = "A  Choose        B  Back"
 
         def work():
             if self.shortcut:
+                # Steam keeps no page, play time or uninstaller for these.
                 self.stats = {"minutes": -1, "last": tile.data.get("last", 0), "size": 0}
             else:
                 self.stats = steamdata.game_stats(self.appid)
+                try:
+                    self.achievements = steamdata.achievements(self.appid, current_account())
+                except Exception:
+                    self.achievements = None
             for kind in ("hero", "logo"):
                 self.art[kind] = steamdata.find_big_art(self.appid, kind) \
                     or steamdata.download_big_art(self.appid, kind)
         background(work)
+
+    @property
+    def buttons(self):
+        pinned = self.appid in favourites()
+        buttons = [("play", "Play"),
+                   ("favourite", "Remove from favourites" if pinned else "Add to favourites")]
+        if self.achievements:
+            done = sum(1 for a in self.achievements if a["done"])
+            buttons.append(("achievements", "Achievements   %d of %d" % (done, len(self.achievements))))
+        if not self.shortcut:
+            buttons += [("steam", "Open in Steam"), ("uninstall", "Uninstall")]
+        return buttons
 
     def facts(self):
         if self.stats is None:
@@ -1079,17 +1107,163 @@ class GamePanel:
             self.focus = max(0, min(len(self.buttons) - 1, self.focus + dy))
 
     def select(self):
+        self.focus = min(self.focus, len(self.buttons) - 1)
         action = self.buttons[self.focus][0]
         if action == "play":
             self.home.panel = None
             self.home.play(self.tile)
             return None
+        if action == "favourite":
+            pinned = favourites()
+            if self.appid in pinned:
+                pinned.remove(self.appid)
+            else:
+                pinned.append(self.appid)
+            save_config(favorites=pinned)
+            self.home.reload()
+            return True
+        if action == "achievements":
+            return AchievementsPanel(self.home, self)
         if action == "steam":
             self.home.open_steam("steam://nav/games/details/" + self.appid)
         else:
             # Steam asks for confirmation itself before it removes anything.
             self.home.open_steam("steam://uninstall/" + self.appid)
         return False
+
+    def back(self):
+        return self.parent
+
+
+class AchievementsPanel(ListPanel):
+    hint = "B  Back"
+
+    def __init__(self, home, game):
+        super().__init__(home)
+        self.game = game
+        self.name = "Achievements"
+
+    def all_rows(self):
+        return [("achievement", a["name"][:38], "Unlocked" if a["done"] else "Locked")
+                for a in self.game.achievements or []]
+
+    def select(self):
+        return True
+
+    def back(self):
+        return self.game
+
+
+# ---- all games, with search ---------------------------------------------------
+
+class LibraryPanel:
+    """Every installed game as a grid of covers. X opens the search keyboard."""
+    animated = False
+    library = True
+    COLS = 7
+
+    def __init__(self, home):
+        self.home = home
+        self.query = ""
+        self.index = 0
+        self.tiles = None
+
+    @property
+    def title(self):
+        return 'Games matching "%s"' % self.query[:24] if self.query else "All games"
+
+    @property
+    def hint(self):
+        if self.query:
+            return "A  Open        X  Search again        B  Show all games"
+        return "A  Open        X  Search        B  Back"
+
+    def games(self):
+        if self.tiles is None:
+            words = self.query.lower().split()
+            self.tiles = [self.home.game_tile(g) for g in self.home.all_games
+                          if all(word in g["name"].lower() for word in words)]
+        return self.tiles
+
+    def move(self, dx, dy):
+        count = len(self.games())
+        if not count:
+            return
+        target = self.index + dx + dy * self.COLS
+        if dy > 0 and target >= count and self.index // self.COLS < (count - 1) // self.COLS:
+            target = count - 1          # down from above a short last row
+        if 0 <= target < count:
+            self.index = target
+
+    def select(self):
+        tiles = self.games()
+        if not tiles:
+            return True
+        return GamePanel(self.home, tiles[self.index], parent=self)
+
+    def extra(self):
+        def search(text):
+            self.query, self.index, self.tiles = text.strip(), 0, None
+        return KeyboardPanel(self.home, "Search your games", self, search)
+
+    def back(self):
+        if self.query:
+            self.query, self.index, self.tiles = "", 0, None
+            return self
+        return None
+
+
+# ---- friends ------------------------------------------------------------------
+
+class FriendsPanel(ListPanel):
+    name = "Friends"
+    hint = "A  Open chat in Steam        B  Back"
+    fake = False
+
+    def __init__(self, home):
+        super().__init__(home)
+        self.people = None          # [{id, name, rank, text}]
+
+        def work():
+            import concurrent.futures
+            account = current_account()
+            people = steamdata.friends(account)[:60] if account else []
+            for person in people:
+                person["rank"], person["text"] = 3, ""
+            self.people = people
+
+            def look(person):
+                person["rank"], person["text"] = steamdata.friend_status(person["id"])
+            try:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+                    list(pool.map(look, people))
+            except RuntimeError:
+                pass            # Home is closing
+        background(work)
+
+    def all_rows(self):
+        rows = [("steam", "Open Steam's friends list", "")]
+        if self.fake:
+            return rows + [("friend", "Sam", "Playing Rocket League", "1"), ("friend", "Alex", "Online", "2"),
+                           ("friend", "Jo", "Offline", "3"), ("friend", "Max", "", "4")]
+        if self.people is None:
+            return rows + [("wait", "Looking for your friends", "")]
+        if not self.people:
+            return rows + [("none", "No friends found for this account yet", "")]
+        for person in sorted(self.people, key=lambda f: (f["rank"], f["name"].lower())):
+            rows.append(("friend", person["name"][:30], person["text"], person["id"]))
+        return rows
+
+    def select(self):
+        rows, _ = self.window()
+        row = rows[self.index]
+        if row[0] == "steam":
+            self.home.open_steam("steam://open/friends")
+            return False
+        if row[0] == "friend":
+            self.home.open_steam("steam://friends/message/" + row[3])
+            return False
+        return True
 
     def back(self):
         return None
